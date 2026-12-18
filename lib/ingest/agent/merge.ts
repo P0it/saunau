@@ -7,6 +7,8 @@
  *  - 영업시간·요금: 기본은 업주·공식. 단 **최근 6개월 블로그가 현재 값과 다르면 블로그가 이긴다**
  *    (업체가 정보를 갱신하지 않은 경우). 그 블로그가 6개월을 넘기면 다음 수집에서 업주 값으로 돌아간다.
  *    업주 값이 없으면 2년 이내 블로그로 채운다.
+ *  - **갱신:** 값이 이미 있어도 더 새로운 근거가 다르게 말하면 바꾼다. 출처 기록이 없는 기존 값(예전 크롤러)도
+ *    크롤 값으로 보고 갱신 대상이다. 요금표는 새 근거에 없는 항목(월권 등)을 지우지 않고 남긴다.
  *  - 관리자·에디터·업주가 직접 넣은 값(field_sources.source = admin|editor|owner)은 어떤 규칙도 덮지 않는다.
  */
 import type { VerifiedFact } from "./verify";
@@ -19,6 +21,25 @@ export interface PriceListItem {
 
 /** 대표 요금으로 쓸 항목 이름(성인 1회 입욕). */
 const ADULT = /대인|성인|어른|일반/;
+
+/** 요금 항목 구분 — "대인"과 "성인"처럼 이름만 다른 같은 구분을 한 칸으로 본다. */
+const PRICE_CATS: [string, RegExp][] = [
+  ["adult", ADULT],
+  ["youth", /청소년|중고생|중학|고등/],
+  ["child", /소인|어린이|아동|초등/],
+  ["infant", /유아|미취학|미만/],
+  ["senior", /경로|노인/],
+];
+/** 시간대·요일 구분 — "대인"과 "대인 야간"은 다른 칸. */
+const PRICE_TIME = /야간|심야|주간|주말|평일|숙박|조조/g;
+const priceCat = (name: string) => {
+  const base = PRICE_CATS.find(([, r]) => r.test(name))?.[0] ?? `name:${name.replace(PRICE_TIME, "").trim()}`;
+  const time = [...new Set(name.match(PRICE_TIME) ?? [])].sort().join("+");
+  return time ? `${base}|${time}` : base;
+};
+/** 대표 요금(성인 1회, 시간대 수식어 없는 것 우선). */
+const adultOf = (list: PriceListItem[]) =>
+  list.find((p) => priceCat(p.name) === "adult") ?? list.find((p) => ADULT.test(p.name) && !/야간|심야|숙박/.test(p.name));
 
 export interface SaunaFactsRow {
   sauna_room_temp_m: number | null;
@@ -40,7 +61,6 @@ export interface SaunaFactsRow {
   field_sources: Record<string, { source: string; at: string; quote?: string; url?: string; observed?: string | null }>;
 }
 
-const CRAWL = new Set(["naver", "official", "blog", "derived"]); // 크롤이 다시 써도 되는 출처
 const HUMAN = new Set(["admin", "editor", "owner"]); // 사람이 넣은 값 — 절대 덮지 않음
 const TRUSTED = new Set(["naver", "official"]);
 const BLOG_MAX_AGE_DAYS = 730; // 블로그를 근거로 쓰는 최대 나이
@@ -73,13 +93,15 @@ export function decide(facts: VerifiedFact[], cur: SaunaFactsRow, now = new Date
   const at = now.toISOString();
 
   const isHuman = (field: string) => HUMAN.has(sources[field]?.source ?? "");
-  const writable = (field: string, empty: boolean) => empty || CRAWL.has(sources[field]?.source ?? "");
+  // 사람이 넣은 값만 보호. 크롤 출처이거나 출처 기록이 없는 예전 값은 갱신 대상.
+  const writable = (field: string, empty: boolean) => empty || !isHuman(field);
 
   const usable = (f: VerifiedFact) => ageDays(f, now) <= BLOG_MAX_AGE_DAYS;
   const idxOf = (pred: (f: VerifiedFact) => boolean) =>
     facts.map((f, i) => (pred(f) && usable(f) ? i : -1)).filter((i) => i >= 0);
   const newestFirst = (ids: number[]) =>
     [...ids].sort((a, b) => (facts[b].observedAt ?? "").localeCompare(facts[a].observedAt ?? ""));
+  const isRecent = (i: number) => ageDays(facts[i], now) <= BLOG_RECENT_DAYS;
 
   const mark = (field: string, winners: number[]) => {
     winners.forEach((i) => accepted.add(i));
@@ -146,9 +168,12 @@ export function decide(facts: VerifiedFact[], cur: SaunaFactsRow, now = new Date
   for (const field of ["parking_note", "water_note"] as const) {
     if (!writable(field, cur[field] == null)) continue;
     const all = idxOf((f) => f.field === field);
-    const trusted = all.filter((i) => TRUSTED.has(facts[i].sourceKind));
-    const pick = trusted[0] ?? newestFirst(all)[0];
-    if (pick === undefined || sources[field]?.url === facts[pick].sourceUrl) continue;
+    const trusted = newestFirst(all.filter((i) => TRUSTED.has(facts[i].sourceKind)));
+    const blog = newestFirst(all.filter((i) => facts[i].sourceKind === "blog"));
+    // 최근 블로그 > 업주 > (빈 칸일 때만) 오래된 블로그
+    const pick =
+      blog.find(isRecent) ?? trusted[0] ?? (cur[field] == null ? blog[0] : undefined);
+    if (pick === undefined || facts[pick].value === cur[field]) continue;
     patch[field] = facts[pick].value as string;
     mark(field, [pick]);
     if (field === "parking_note" && cur.has_parking == null) patch.has_parking = true;
@@ -157,25 +182,22 @@ export function decide(facts: VerifiedFact[], cur: SaunaFactsRow, now = new Date
   // ── 영업시간
   if (!isHuman("hours")) {
     const all = idxOf((f) => f.field === "hours_text");
-    const trusted = all.filter((i) => TRUSTED.has(facts[i].sourceKind));
+    const trusted = newestFirst(all.filter((i) => TRUSTED.has(facts[i].sourceKind)));
     const blog = newestFirst(all.filter((i) => facts[i].sourceKind === "blog"));
-    const recent = blog.filter((i) => ageDays(facts[i], now) <= BLOG_RECENT_DAYS);
     const curText = cur.hours ?? (cur.hours_json ? JSON.stringify(cur.hours_json) : null);
     const empty = cur.hours == null && cur.hours_json == null;
-    const curSrc = sources.hours?.source; // undefined = 비었거나 예전 크롤러(네이버) 값
-
-    let pick: number | undefined;
-    if (recent.length) {
-      // 최근 블로그: 현재 값과 시각이 다를 때만 교체(같은 내용을 표현만 바꿔 덮지 않게)
-      const bt = timesOf(facts[recent[0]].value as string);
-      const ct = timesOf(curText);
-      if (empty || (bt.size && [...bt].some((t) => !ct.has(t)))) pick = recent[0];
-    } else if (trusted.length && (empty || curSrc === "blog" || TRUSTED.has(curSrc ?? ""))) {
-      pick = trusted[0];
-    } else if (blog.length && empty) {
-      pick = blog[0];
-    }
-    if (pick !== undefined && sources.hours?.url !== facts[pick].sourceUrl) {
+    // 시각이 실제로 다를 때만 교체(같은 내용을 표현만 바꿔 덮지 않게)
+    const ct = timesOf(curText);
+    // 기존 값을 바꿀 때는 시작·끝 시각(또는 24시간)이 다 있는 문장만 — "20:00에 종료" 같은 조각은 제외
+    const complete = (t: Set<string>) => t.has("24h") || [...t].filter((x) => x !== "24h").length >= 2;
+    const differs = (i: number) => {
+      const t = timesOf(facts[i].value as string);
+      return complete(t) && [...t].some((x) => !ct.has(x));
+    };
+    // 최근 블로그 > 업주 > (빈 칸일 때만) 오래된 블로그
+    const best = blog.find(isRecent) ?? trusted[0] ?? (empty ? blog[0] : undefined);
+    const pick = best !== undefined && (empty || differs(best)) ? best : undefined;
+    if (pick !== undefined) {
       patch.hours = facts[pick].value as string;
       if (cur.hours_json != null) patch.hours_json = null; // 낡은 요일별 표가 새 값과 엇갈려 보이지 않게
       mark("hours", [pick]);
@@ -197,32 +219,44 @@ export function decide(facts: VerifiedFact[], cur: SaunaFactsRow, now = new Date
     const blog = newestFirst(all.filter((i) => facts[i].sourceKind === "blog"));
     const newestBlogUrl = blog[0] !== undefined ? facts[blog[0]].sourceUrl : null;
     const blogGroup = groupOf(blog.filter((i) => facts[i].sourceUrl === newestBlogUrl));
-    const blogRecent = blog.length > 0 && ageDays(facts[blog[0]], now) <= BLOG_RECENT_DAYS;
+    const blogRecent = blog.length > 0 && isRecent(blog[0]);
+    const newestTrusted = newestFirst(trusted)[0];
+    const trustedGroup = groupOf(
+      trusted.filter((i) => newestTrusted !== undefined && facts[i].sourceUrl === facts[newestTrusted].sourceUrl),
+    );
     const empty = cur.price_list == null && cur.price == null;
-    const curSrc = sources.price_list?.source;
 
-    const curPrice = (name: string) =>
-      cur.price_list?.find((p) => p.name === name)?.price ??
-      (ADULT.test(name) ? cur.price : null);
+    const curList = cur.price_list ?? [];
+    // 구분별 기존 금액 묶음 — "관내 일반·관외 일반"처럼 한 구분에 금액이 여럿일 수 있다
+    const curByCat = new Map<string, Set<number | null>>();
+    for (const p of curList) {
+      const k = priceCat(p.name);
+      curByCat.set(k, (curByCat.get(k) ?? new Set()).add(p.price));
+    }
+    if (!curList.length && cur.price != null) curByCat.set("adult", new Set([cur.price]));
+    // 새 근거가 기존과 다른가: 같은 이름(없으면 같은 구분)의 금액에 없는 값이 있으면
     const differs = (ids: number[]) =>
       ids.some((i) => {
         const v = facts[i].value as { name: string; price: number };
-        const c = curPrice(v.name);
-        return c != null && c !== v.price;
+        const same = curList.find((p) => p.name === v.name);
+        if (same) return same.price !== v.price;
+        return !curByCat.get(priceCat(v.name))?.has(v.price);
       });
 
-    let winners: number[] = [];
-    if (blogRecent && (empty || differs(blogGroup))) winners = blogGroup;
-    else if (!blogRecent && trusted.length && (empty || curSrc === "blog" || TRUSTED.has(curSrc ?? ""))) winners = groupOf(trusted);
-    else if (blog.length && empty) winners = blogGroup;
+    // 최근 블로그 > 업주 > (빈 칸일 때만) 오래된 블로그
+    const best = blogRecent ? blogGroup : trustedGroup.length ? trustedGroup : empty ? blogGroup : [];
+    const winners = best.length && (empty || differs(best)) ? best : [];
 
-    if (winners.length && sources.price_list?.url !== facts[winners[0]].sourceUrl) {
-      patch.price_list = winners.map((i) => {
+    if (winners.length) {
+      const fresh = winners.map((i) => {
         const v = facts[i].value as { name: string; price: number };
         return { name: v.name, price: v.price, priceText: null };
       });
-      const adult = patch.price_list.find((p) => ADULT.test(p.name));
-      if (adult?.price != null && !isHuman("price")) patch.price = adult.price;
+      // 새 근거에 없는 구분(월권·야간 등)은 기존 항목을 남긴다
+      const freshCats = new Set(fresh.map((p) => priceCat(p.name)));
+      patch.price_list = [...fresh, ...curList.filter((p) => !freshCats.has(priceCat(p.name)))];
+      const adult = adultOf(fresh);
+      if (adult?.price != null && adult.price !== cur.price && !isHuman("price")) patch.price = adult.price;
       mark("price_list", winners);
     }
   }

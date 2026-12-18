@@ -1,6 +1,6 @@
 /**
  * 이미 쌓인 후보(sauna_fact_candidates)에 현재 반영 규칙(lib/ingest/agent/merge.ts)을 다시 적용한다.
- * 규칙을 바꾼 뒤 재수집 없이 DB를 맞출 때 쓴다. 관리자가 반려한 후보는 제외.
+ * 규칙을 바꾼 뒤 재수집 없이 DB를 맞출 때 쓴다. 관리자가 반려한 후보는 제외(밀려났던 후보는 다시 본다).
  *
  *   pnpm reapply:facts -- --dry     # 무엇이 바뀌는지만
  *   pnpm reapply:facts
@@ -39,7 +39,7 @@ async function main() {
     const { data, error } = await sb
       .from("sauna_fact_candidates")
       .select("id, sauna_id, field, value, source_kind, source_url, evidence, observed_at, confidence, status")
-      .in("status", ["pending", "accepted"])
+      .in("status", ["pending", "accepted", "superseded"])
       .order("id")
       .range(from, from + 999);
     if (error) throw error;
@@ -69,7 +69,7 @@ async function main() {
       }));
       const { patch, accepted } = decide(facts, row);
       const fields = Object.keys(patch).filter((k) => k !== "field_sources");
-      const acceptIds = [...accepted].map((k) => list[k]).filter((c) => c.status === "pending").map((c) => c.id);
+      const acceptIds = [...accepted].map((k) => list[k]).filter((c) => c.status !== "accepted").map((c) => c.id);
       if (!fields.length && !acceptIds.length) continue;
       venues++;
       newlyAccepted += acceptIds.length;
