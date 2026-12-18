@@ -28,7 +28,8 @@
     "crawl:naver-photos": "tsx scripts/crawl-naver-photos.ts",
     "prune:google-photos": "tsx scripts/prune-google-photos.ts",
     "merge:dupes": "tsx scripts/merge-duplicate-saunas.ts",
-    "favicon": "node scripts/make-favicon.mjs"
+    "favicon": "node scripts/make-favicon.mjs",
+    "reapply:facts": "tsx scripts/reapply-facts.ts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.0",

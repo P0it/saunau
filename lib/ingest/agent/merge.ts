@@ -1,14 +1,13 @@
 /**
- * 검증된 후보 → saunas 반영 결정. **규칙만, LLM 없음.**
+ * 검증된 후보 → saunas 반영 결정. **규칙만, LLM 없음.** (2026-12-18 운영 기준)
  *
- *  - 온도: 네이버(업주)·공식 1건이면 반영. 블로그는 서로 다른 글 2건 이상이 ±2℃ 로 일치하고
- *    12개월 이내일 때만(중앙값).
- *  - 노천·사우나 종류: 네이버·공식 1건 또는 블로그 2건 이상.
- *  - 세신(true 만): 블로그 1건으로도 반영 — 틀려도 피해가 작고 후기에서 오인될 일이 드묾(2026-12-18 완화).
- *  - 주차·수질 메모: 네이버·공식만. 블로그 단독은 검수 대기.
- *  - 영업시간·요금: 네이버(업주)·공식만, 비어 있을 때 반영(2026-12-18 검수 생략 결정). 블로그는 오래된 값이
- *    섞이기 쉬워 반영하지 않는다(검수함에만 남음).
- *  - 덮어쓰기 금지: 이미 값이 있고 그 출처가 크롤이 아니면(관리자·에디터·업주·출처 불명) 건드리지 않는다.
+ * 블로그는 "2년 이내 글"만 쓴다. 잘 정리된 정보성 후기가 많아 1건으로도 반영한다.
+ *
+ *  - 시설 정보(온도·세신·노천·사우나 종류·주차·수질): 업주(네이버)·공식 우선, 없으면 블로그 1건.
+ *  - 영업시간·요금: 기본은 업주·공식. 단 **최근 6개월 블로그가 현재 값과 다르면 블로그가 이긴다**
+ *    (업체가 정보를 갱신하지 않은 경우). 그 블로그가 6개월을 넘기면 다음 수집에서 업주 값으로 돌아간다.
+ *    업주 값이 없으면 2년 이내 블로그로 채운다.
+ *  - 관리자·에디터·업주가 직접 넣은 값(field_sources.source = admin|editor|owner)은 어떤 규칙도 덮지 않는다.
  */
 import type { VerifiedFact } from "./verify";
 
@@ -38,17 +37,28 @@ export interface SaunaFactsRow {
   hours_json: unknown | null;
   price: number | null;
   price_list: PriceListItem[] | null;
-  field_sources: Record<string, { source: string; at: string; quote?: string; url?: string }>;
+  field_sources: Record<string, { source: string; at: string; quote?: string; url?: string; observed?: string | null }>;
 }
 
 const CRAWL = new Set(["naver", "official", "blog", "derived"]); // 크롤이 다시 써도 되는 출처
+const HUMAN = new Set(["admin", "editor", "owner"]); // 사람이 넣은 값 — 절대 덮지 않음
 const TRUSTED = new Set(["naver", "official"]);
-const BLOG_MAX_AGE_DAYS = 365;
+const BLOG_MAX_AGE_DAYS = 730; // 블로그를 근거로 쓰는 최대 나이
+const BLOG_RECENT_DAYS = 183; // 이보다 새 블로그는 업주 정보보다 우선(영업시간·요금)
 
-function fresh(f: VerifiedFact, now: Date): boolean {
-  if (f.sourceKind !== "blog") return true;
-  if (!f.observedAt) return false;
-  return (now.getTime() - new Date(f.observedAt).getTime()) / 86_400_000 <= BLOG_MAX_AGE_DAYS;
+function ageDays(f: VerifiedFact, now: Date): number {
+  if (f.sourceKind !== "blog") return 0;
+  if (!f.observedAt) return Infinity;
+  return (now.getTime() - new Date(f.observedAt).getTime()) / 86_400_000;
+}
+
+/** "06:00~21:00" 류 문자열의 시각 집합(비교용). "24시간"은 특수 토큰. */
+function timesOf(s: string | null | undefined): Set<string> {
+  const out = new Set<string>();
+  if (!s) return out;
+  for (const m of s.matchAll(/(\d{1,2}):(\d{2})/g)) out.add(`${m[1].padStart(2, "0")}:${m[2]}`);
+  if (/24\s*시간/.test(s) || (out.has("00:00") && out.has("24:00"))) out.add("24h");
+  return out;
 }
 
 export interface MergeResult {
@@ -62,38 +72,39 @@ export function decide(facts: VerifiedFact[], cur: SaunaFactsRow, now = new Date
   const sources = { ...(cur.field_sources ?? {}) };
   const at = now.toISOString();
 
-  const writable = (field: keyof SaunaFactsRow, empty: boolean) =>
-    empty || CRAWL.has(sources[field]?.source ?? "");
+  const isHuman = (field: string) => HUMAN.has(sources[field]?.source ?? "");
+  const writable = (field: string, empty: boolean) => empty || CRAWL.has(sources[field]?.source ?? "");
 
+  const usable = (f: VerifiedFact) => ageDays(f, now) <= BLOG_MAX_AGE_DAYS;
   const idxOf = (pred: (f: VerifiedFact) => boolean) =>
-    facts.map((f, i) => (pred(f) ? i : -1)).filter((i) => i >= 0);
+    facts.map((f, i) => (pred(f) && usable(f) ? i : -1)).filter((i) => i >= 0);
+  const newestFirst = (ids: number[]) =>
+    [...ids].sort((a, b) => (facts[b].observedAt ?? "").localeCompare(facts[a].observedAt ?? ""));
 
   const mark = (field: string, winners: number[]) => {
     winners.forEach((i) => accepted.add(i));
     const f = facts[winners[0]];
-    sources[field] = { source: f.sourceKind, at, quote: f.quote, url: f.sourceUrl };
+    sources[field] = { source: f.sourceKind, at, quote: f.quote, url: f.sourceUrl, observed: f.observedAt };
   };
 
-  // ── 온도 4종
+  // ── 온도 4종: 업주·공식(값이 하나로 일치할 때) → 블로그(±2℃ 묶음 중 가장 큰 것, 동률이면 최신)
   for (const field of ["sauna_room_temp_m", "sauna_room_temp_f", "cold_bath_temp_m", "cold_bath_temp_f"] as const) {
     if (!writable(field, cur[field] == null)) continue;
-    const all = idxOf((f) => f.field === field && fresh(f, now));
+    const all = idxOf((f) => f.field === field);
     const trusted = all.filter((i) => TRUSTED.has(facts[i].sourceKind));
     if (trusted.length) {
       const vals = new Set(trusted.map((i) => facts[i].value));
-      if (vals.size === 1) { patch[field] = facts[trusted[0]].value as number; mark(field, trusted); }
-      continue; // 신뢰 출처끼리 충돌 → 검수 대기
+      if (vals.size === 1 && facts[trusted[0]].value !== cur[field]) { patch[field] = facts[trusted[0]].value as number; mark(field, trusted); }
+      continue; // 업주 출처끼리 충돌 → 검수 대기
     }
-    // 블로그: 서로 다른 글 2건 이상 ±2℃ 합의
-    const blog = all.filter((i) => facts[i].sourceKind === "blog");
+    const blog = newestFirst(all.filter((i) => facts[i].sourceKind === "blog"));
     let best: number[] = [];
     for (const i of blog) {
       const v = facts[i].value as number;
       const group = blog.filter((j) => Math.abs((facts[j].value as number) - v) <= 2);
-      const urls = new Set(group.map((j) => facts[j].sourceUrl));
-      if (urls.size >= 2 && group.length > best.length) best = group;
+      if (group.length > best.length) best = group;
     }
-    if (best.length) {
+    if (best.length && !best.some((i) => facts[i].value === cur[field])) {
       const sorted = best.map((i) => facts[i].value as number).sort((a, b) => a - b);
       patch[field] = sorted[Math.floor(sorted.length / 2)];
       mark(field, best);
@@ -113,64 +124,106 @@ export function decide(facts: VerifiedFact[], cur: SaunaFactsRow, now = new Date
     if (v !== cur.cold_bath_temp) { patch.cold_bath_temp = v; sources.cold_bath_temp = { source: "derived", at }; }
   }
 
-  // ── 노천·세신 (true 만 올린다). 블로그 최소 건수는 필드별
-  const BLOG_MIN = { has_outdoor: 2, has_sesin: 1 } as const;
+  // ── 노천·세신 (true 만 올린다): 업주·공식 또는 블로그 1건
   for (const field of ["has_outdoor", "has_sesin"] as const) {
     if (cur[field]) continue;
-    const all = idxOf((f) => f.field === field && fresh(f, now));
-    const trusted = all.filter((i) => TRUSTED.has(facts[i].sourceKind));
-    const blogUrls = new Set(all.filter((i) => facts[i].sourceKind === "blog").map((i) => facts[i].sourceUrl));
-    if (trusted.length || blogUrls.size >= BLOG_MIN[field]) { patch[field] = true; mark(field, all); }
+    const all = idxOf((f) => f.field === field);
+    if (all.length) { patch[field] = true; mark(field, all); }
   }
 
-  // ── 사우나 종류 (추가만)
+  // ── 사우나 종류 (추가만): 업주·공식 또는 블로그 1건
   const kinds = new Set(cur.sauna_kind ?? []);
   const kindWinners: number[] = [];
-  for (const kind of new Set(facts.filter((f) => f.field === "sauna_kind").map((f) => f.value as string))) {
-    if (kinds.has(kind)) continue;
-    const all = idxOf((f) => f.field === "sauna_kind" && f.value === kind && fresh(f, now));
-    const trusted = all.some((i) => TRUSTED.has(facts[i].sourceKind));
-    const blogUrls = new Set(all.filter((i) => facts[i].sourceKind === "blog").map((i) => facts[i].sourceUrl));
-    if (trusted || blogUrls.size >= 2) { kinds.add(kind); kindWinners.push(...all); }
+  for (const i of idxOf((f) => f.field === "sauna_kind")) {
+    const kind = facts[i].value as string;
+    if (kinds.has(kind) && !kindWinners.some((j) => facts[j].value === kind)) continue;
+    kinds.add(kind);
+    kindWinners.push(i);
   }
   if (kindWinners.length) { patch.sauna_kind = [...kinds]; mark("sauna_kind", kindWinners); }
 
-  // ── 주차·수질 메모 (네이버·공식만)
+  // ── 주차·수질 메모: 업주·공식 우선, 없으면 최신 블로그
   for (const field of ["parking_note", "water_note"] as const) {
     if (!writable(field, cur[field] == null)) continue;
-    const trusted = idxOf((f) => f.field === field && TRUSTED.has(f.sourceKind));
-    if (!trusted.length) continue;
-    patch[field] = facts[trusted[0]].value as string;
-    mark(field, [trusted[0]]);
+    const all = idxOf((f) => f.field === field);
+    const trusted = all.filter((i) => TRUSTED.has(facts[i].sourceKind));
+    const pick = trusted[0] ?? newestFirst(all)[0];
+    if (pick === undefined || sources[field]?.url === facts[pick].sourceUrl) continue;
+    patch[field] = facts[pick].value as string;
+    mark(field, [pick]);
     if (field === "parking_note" && cur.has_parking == null) patch.has_parking = true;
   }
 
-  // ── 영업시간 (네이버·공식, 비어 있을 때만 — 기존 hours_json 이 있으면 그쪽이 더 정확)
-  if (writable("hours", cur.hours == null && cur.hours_json == null)) {
-    const trusted = idxOf((f) => f.field === "hours_text" && TRUSTED.has(f.sourceKind));
-    if (trusted.length) {
-      patch.hours = facts[trusted[0]].value as string;
-      mark("hours", [trusted[0]]);
+  // ── 영업시간
+  if (!isHuman("hours")) {
+    const all = idxOf((f) => f.field === "hours_text");
+    const trusted = all.filter((i) => TRUSTED.has(facts[i].sourceKind));
+    const blog = newestFirst(all.filter((i) => facts[i].sourceKind === "blog"));
+    const recent = blog.filter((i) => ageDays(facts[i], now) <= BLOG_RECENT_DAYS);
+    const curText = cur.hours ?? (cur.hours_json ? JSON.stringify(cur.hours_json) : null);
+    const empty = cur.hours == null && cur.hours_json == null;
+    const curSrc = sources.hours?.source; // undefined = 비었거나 예전 크롤러(네이버) 값
+
+    let pick: number | undefined;
+    if (recent.length) {
+      // 최근 블로그: 현재 값과 시각이 다를 때만 교체(같은 내용을 표현만 바꿔 덮지 않게)
+      const bt = timesOf(facts[recent[0]].value as string);
+      const ct = timesOf(curText);
+      if (empty || (bt.size && [...bt].some((t) => !ct.has(t)))) pick = recent[0];
+    } else if (trusted.length && (empty || curSrc === "blog" || TRUSTED.has(curSrc ?? ""))) {
+      pick = trusted[0];
+    } else if (blog.length && empty) {
+      pick = blog[0];
+    }
+    if (pick !== undefined && sources.hours?.url !== facts[pick].sourceUrl) {
+      patch.hours = facts[pick].value as string;
+      if (cur.hours_json != null) patch.hours_json = null; // 낡은 요일별 표가 새 값과 엇갈려 보이지 않게
+      mark("hours", [pick]);
     }
   }
 
-  // ── 요금표 (네이버·공식 항목을 이름별로 모아 한 번에)
-  if (writable("price_list", cur.price_list == null)) {
-    const trusted = idxOf((f) => f.field === "price_item" && TRUSTED.has(f.sourceKind));
-    const byName = new Map<string, number>();
-    for (const i of trusted) {
-      const v = facts[i].value as { name: string; price: number };
-      if (!byName.has(v.name)) byName.set(v.name, i);
-    }
-    if (byName.size) {
-      const winners = [...byName.values()];
+  // ── 요금표 (출처 글 하나의 항목들을 한 묶음으로)
+  if (!isHuman("price_list")) {
+    const all = idxOf((f) => f.field === "price_item");
+    const groupOf = (ids: number[]) => {
+      const byName = new Map<string, number>();
+      for (const i of ids) {
+        const v = facts[i].value as { name: string };
+        if (!byName.has(v.name)) byName.set(v.name, i);
+      }
+      return [...byName.values()];
+    };
+    const trusted = all.filter((i) => TRUSTED.has(facts[i].sourceKind));
+    const blog = newestFirst(all.filter((i) => facts[i].sourceKind === "blog"));
+    const newestBlogUrl = blog[0] !== undefined ? facts[blog[0]].sourceUrl : null;
+    const blogGroup = groupOf(blog.filter((i) => facts[i].sourceUrl === newestBlogUrl));
+    const blogRecent = blog.length > 0 && ageDays(facts[blog[0]], now) <= BLOG_RECENT_DAYS;
+    const empty = cur.price_list == null && cur.price == null;
+    const curSrc = sources.price_list?.source;
+
+    const curPrice = (name: string) =>
+      cur.price_list?.find((p) => p.name === name)?.price ??
+      (ADULT.test(name) ? cur.price : null);
+    const differs = (ids: number[]) =>
+      ids.some((i) => {
+        const v = facts[i].value as { name: string; price: number };
+        const c = curPrice(v.name);
+        return c != null && c !== v.price;
+      });
+
+    let winners: number[] = [];
+    if (blogRecent && (empty || differs(blogGroup))) winners = blogGroup;
+    else if (!blogRecent && trusted.length && (empty || curSrc === "blog" || TRUSTED.has(curSrc ?? ""))) winners = groupOf(trusted);
+    else if (blog.length && empty) winners = blogGroup;
+
+    if (winners.length && sources.price_list?.url !== facts[winners[0]].sourceUrl) {
       patch.price_list = winners.map((i) => {
         const v = facts[i].value as { name: string; price: number };
         return { name: v.name, price: v.price, priceText: null };
       });
-      mark("price_list", winners);
       const adult = patch.price_list.find((p) => ADULT.test(p.name));
-      if (cur.price == null && adult?.price != null) patch.price = adult.price;
+      if (adult?.price != null && !isHuman("price")) patch.price = adult.price;
+      mark("price_list", winners);
     }
   }
 
