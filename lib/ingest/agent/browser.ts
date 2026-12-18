@@ -18,16 +18,21 @@ export interface PageSnapshot {
 
 export class BlockedError extends Error {}
 
-const DOMAIN_GAP_MS = 2500;
+/**
+ * 도메인별 요청 간격. 블로그 본문(m.blog)은 대형 정적 서비스라 1.2초, 네이버 플레이스(pcmap)처럼
+ * 비공식 경로이거나 처음 보는 사이트는 2.5초. 차단이 나면 crawl-agent 가 스스로 멈춘다.
+ */
+const DEFAULT_GAP_MS = 2500;
+const GAP_MS: Record<string, number> = { "m.blog.naver.com": 1200 };
 const lastHit = new Map<string, number>();
 
 /**
  * 도메인별 요청 슬롯을 예약한다. 병렬 워커가 동시에 불러도 슬롯을 먼저 차지(동기)하고
- * 기다리므로 같은 도메인 요청은 항상 DOMAIN_GAP_MS 이상 벌어진다.
+ * 기다리므로 같은 도메인 요청은 항상 그 도메인 간격 이상 벌어진다.
  */
 async function politeWait(url: string) {
   const host = new URL(url).host;
-  const slot = Math.max(Date.now(), (lastHit.get(host) ?? 0) + DOMAIN_GAP_MS);
+  const slot = Math.max(Date.now(), (lastHit.get(host) ?? 0) + (GAP_MS[host] ?? DEFAULT_GAP_MS));
   lastHit.set(host, slot);
   const wait = slot - Date.now();
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));

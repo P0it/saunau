@@ -5,7 +5,8 @@
  *   pnpm crawl:agent -- --ids <uuid,uuid> --dry        # 추출·검증 결과만 출력(쓰기 X) ← 먼저
  *   pnpm crawl:agent -- --ids <uuid,uuid>              # 후보 저장 + 규칙 반영
  *   pnpm crawl:agent -- --limit 20 --region 서울       # 찜 많은 순 N곳
- *   pnpm crawl:agent -- --all --concurrency 3          # 영업 중 전체(이어하기 지원)
+ *   pnpm crawl:agent -- --all --concurrency 12         # 영업 중 전체(이어하기 지원)
+ *   pnpm crawl:agent -- --due --limit 100              # 정기 동기화: 미수집 → 90일 지난 순
  *   pnpm crawl:agent -- --ids ... --report out.json    # before/after 리포트 파일
  *
  * 흐름: 페이지 묶음(sources) → claude -p 추출(extract, 도구 없음) → 인용 대조(verify)
@@ -14,12 +15,15 @@
  *
  * 이어하기: 처리한 시설 id 를 --done 파일(기본 .crawl-agent-done.txt)에 한 줄씩 적고, 다음 실행에서
  *   건너뛴다. 실패한 시설은 적지 않으므로 다시 돌리면 재시도된다. 처음부터 다시: --fresh.
+ * 정기 동기화: 처리한 시설은 saunas.agent_checked_at 을 남긴다. --due 는 null(새 시설) 먼저,
+ *   그다음 --days(기본 90)일 지난 곳을 오래된 순으로 고른다. 주기 실행은 외부(로컬 에이전트 루틴 등)에서 이 명령을 부른다.
+ * 동시 실행 방지: .crawl-agent.lock(pid) — 다른 실행이 살아 있으면 바로 종료한다.
  * 안전장치: 차단(캡차)이 연속 3곳, 또는 추출 실패(사용량 한도 등)가 연속 6곳이면 스스로 멈춘다.
  *
  * 사전: .env.local(SUPABASE·NAVER 키), 마이그레이션 0033, PATH 의 claude CLI, 시스템 Chrome.
  * 모델: AGENT_MODEL(기본 haiku). 로그인된 Claude 플랜으로 돈다(별도 과금 없음).
  */
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { config } from "dotenv";
 import { getAdminClient } from "../lib/supabase/admin";
 import { getNaverCreds } from "../lib/ingest/naver/blogSearch";
@@ -55,6 +59,19 @@ async function loadTargets(supabase: ReturnType<typeof getAdminClient>): Promise
     if (error) throw error;
     return data as unknown as Row[];
   }
+  if (flag("due")) {
+    const cutoff = new Date(Date.now() - Number(arg("days") ?? 90) * 86_400_000).toISOString();
+    const { data, error } = await supabase
+      .from("saunas")
+      .select(SELECT)
+      .is("closed_date", null)
+      .eq("is_sesin_shop", false)
+      .or(`agent_checked_at.is.null,agent_checked_at.lt.${cutoff}`)
+      .order("agent_checked_at", { ascending: true, nullsFirst: true })
+      .limit(Number(arg("limit") ?? 100));
+    if (error) throw error;
+    return data as unknown as Row[];
+  }
   const limit = flag("all") ? Infinity : Number(arg("limit") ?? 5);
   const region = arg("region");
   const out: Row[] = [];
@@ -87,8 +104,35 @@ async function main() {
   const doneFile = arg("done") ?? ".crawl-agent-done.txt";
   if (flag("fresh") && existsSync(doneFile)) writeFileSync(doneFile, "");
   const done = new Set(
-    !dry && existsSync(doneFile) ? readFileSync(doneFile, "utf8").split(/\r?\n/).filter(Boolean) : [],
+    !dry && flag("all") && existsSync(doneFile) ? readFileSync(doneFile, "utf8").split(/\r?\n/).filter(Boolean) : [],
   );
+
+  // 동시 실행 방지 — 정기 동기화가 전량 실행과 겹치지 않게
+  const LOCK = ".crawl-agent.lock";
+  if (!dry) {
+    if (existsSync(LOCK)) {
+      const pid = Number(readFileSync(LOCK, "utf8"));
+      let alive = false;
+      try {
+        process.kill(pid, 0);
+        alive = true;
+      } catch {
+        /* 죽은 프로세스의 잠금 → 무시 */
+      }
+      if (alive) {
+        console.log(`다른 crawl:agent 실행 중(pid ${pid}) — 종료`);
+        return;
+      }
+    }
+    writeFileSync(LOCK, String(process.pid));
+    process.on("exit", () => {
+      try {
+        if (readFileSync(LOCK, "utf8") === String(process.pid)) unlinkSync(LOCK);
+      } catch {
+        /* 이미 지워짐 */
+      }
+    });
+  }
 
   const all = await loadTargets(supabase);
   const targets = all.filter((r) => !done.has(r.id));
@@ -180,11 +224,12 @@ async function main() {
         );
         if (e1) throw e1;
       }
-      if (filled.length) {
-        const { error: e2 } = await supabase.from("saunas").update(patch).eq("id", row.id);
-        if (e2) throw e2;
-      }
-      appendFileSync(doneFile, `${row.id}\n`);
+      const { error: e2 } = await supabase
+        .from("saunas")
+        .update({ ...(filled.length ? patch : {}), agent_checked_at: new Date().toISOString() })
+        .eq("id", row.id);
+      if (e2) throw e2;
+      if (flag("all")) appendFileSync(doneFile, `${row.id}\n`);
     }
 
     totals.venues++;

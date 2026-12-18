@@ -52,3 +52,5 @@ next-env.d.ts
 .crawl-agent-done.txt
 supabase/.temp/
 .crawl-agent.log
+.crawl-agent.lock
+.crawl-agent-sync.log
