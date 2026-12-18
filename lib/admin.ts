@@ -29,6 +29,14 @@ export function isAdminEmail(email: string | null | undefined): boolean {
  * 라우트 핸들러에서 게이트로 사용(클라 표시와 무관하게 서버에서 최종 강제).
  */
 export async function getAdminUser() {
+  // 로컬 `next dev` 전용: 로그인 없이 관리자 화면을 본다. 배포(build/start)는 NODE_ENV=production 이라 해당 없음.
+  if (process.env.NODE_ENV === "development" && process.env.ADMIN_DEV_BYPASS !== "0") {
+    return { id: "local-dev", email: "local-dev" } as Awaited<ReturnType<typeof getSessionUser>>;
+  }
+  return getSessionUser();
+}
+
+async function getSessionUser() {
   const supabase = await createSupabaseServerClient();
   const {
     data: { user },
