@@ -21,12 +21,16 @@ export class BlockedError extends Error {}
 const DOMAIN_GAP_MS = 2500;
 const lastHit = new Map<string, number>();
 
+/**
+ * 도메인별 요청 슬롯을 예약한다. 병렬 워커가 동시에 불러도 슬롯을 먼저 차지(동기)하고
+ * 기다리므로 같은 도메인 요청은 항상 DOMAIN_GAP_MS 이상 벌어진다.
+ */
 async function politeWait(url: string) {
   const host = new URL(url).host;
-  const prev = lastHit.get(host) ?? 0;
-  const wait = prev + DOMAIN_GAP_MS - Date.now();
+  const slot = Math.max(Date.now(), (lastHit.get(host) ?? 0) + DOMAIN_GAP_MS);
+  lastHit.set(host, slot);
+  const wait = slot - Date.now();
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-  lastHit.set(host, Date.now());
 }
 
 function tidy(text: string): string {

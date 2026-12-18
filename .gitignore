@@ -47,3 +47,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# 크롤 에이전트 이어하기 진행 파일(로컬 전용)
+.crawl-agent-done.txt
+supabase/.temp/
+.crawl-agent.log
