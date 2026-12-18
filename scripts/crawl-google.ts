@@ -1,13 +1,40 @@
 /**
- * Google Places 사진 백필 (수동/일회성).  합법 유료 API로 매장 사진을 받아
+ * ⛔ **중단됨 — 실행되지 않는다.** (2026-08, 유료 API 사용 중지 결정)
+ *
+ * 매장 사진은 `pnpm crawl:naver-photos` 로 받는다. 네이버는 무과금인 데다
+ * `mediaSource="business"` 로 **업체제공 사진을 구분**해 준다 — 구글 Places 엔
+ * 업주가 올린 사진인지 알 방법이 아예 없다(authorAttributions 는 올린 계정 표시명뿐).
+ * 국내 업소는 네이버 쪽 자료가 더 많고 정확하기도 하다.
+ *
+ * 이미 적재된 source='google' 사진 1,700여 장은 **그대로 둔다** — 네이버 업체사진이
+ * 없는 매장의 폴백이다(SOURCE_PRIORITY: naver_crawl 2 > google 1 이라 있으면 밀려난다).
+ * 런타임은 구글을 호출하지 않는다(사진 바이트는 이미 우리 Storage 에 재호스팅돼 있다).
+ *
+ * 되살리려면 아래 가드를 지워야 한다. 지우기 전에 반드시 이번 달 사용량을 확인할 것 —
+ * Place Photos 는 월 1,000회 무료고 2026-08 에 이미 소진됐다. 2026-07 에 무료분을
+ * 424회 넘겨 약 2만원이 청구된 전례가 있다.
+ *
+ * ── 이하 원본 문서(참고용) ────────────────────────────────────────────────
+ *
+ * Google Places 사진 백필 (수동/일회성).  유료 API로 매장 사진을 받아
  * 우리 Storage(WebP)로 재호스팅하고 대표 썸네일·갤러리를 채운다.
  *
  *   pnpm crawl:google -- --limit 20            # 매장당 사진 최대 5장
  *   pnpm crawl:google -- --limit 5 --photos 3  # 매장당 3장(과금 절약)
  *   pnpm crawl:google -- --limit 5 --dry        # 매칭/사진수만 출력(다운로드·적재 X)
  *
- * ⚠ 과금: searchText(매장당 1회) + photo media(사진당 1회). 무료 한도(월 SKU별)를
- *    넘으면 유료다. --limit 로 배치 규모를 직접 통제하라.
+ * ⚠ 과금: searchText(매장당 1회 — 매칭 실패해도 과금) + photo media(사진당 1회).
+ *    무료 한도는 **SKU별 월 단위**(매월 1일 리셋)다:
+ *      Text Search Pro   월 5,000회 무료 · 이후 $32/1,000   ← searchPlace 기본(websiteUri 미요청)
+ *      Place Photos      월 1,000회 무료 · 이후  $7/1,000
+ *    --maxsearch / --maxphoto 를 **둘 다** "월 무료분 - 이번 달 기사용분"으로 걸어라.
+ *    사진만 막고 검색을 열어두면 검색에서 터진다(2026-07 에 424회 초과 → 약 2만원 청구).
+ *    이번 달 기사용분: 검색 = saunas.photo_checked_at 이 이번 달인 건수(+ dry 실행분은 별도 가산),
+ *                    사진 = sauna_photos 의 source='google' 이면서 created_at 이 이번 달인 건수.
+ *
+ * 매칭 검증: searchPlace() 가 **주소(도로명+건물번호)로 후보를 걸러서** 돌려준다.
+ *    검색 1위를 그냥 쓰면 동명의 카페·식당 사진이 대표 썸네일로 올라간다(→ places.ts isSamePlace).
+ *    그래서 매칭 실패(noMatch)가 늘어나는 건 정상이다 — 틀린 사진보다 없는 게 낫다.
  *
  * 사전: 1) Places API(New) 사용설정 + 결제 + GOOGLE_MAPS_API_KEY
  *       2) 0002(사진 테이블/버킷) 적용
@@ -36,7 +63,30 @@ function arg(name: string): string | undefined {
 const flag = (name: string) => process.argv.includes(`--${name}`);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * 유료 API 사용 중지 스위치(2026-08). 되살리려면 false 로.
+ * `as boolean` 은 일부러다 — 리터럴 타입으로 좁혀지면 아래 본문이 통째로 도달 불가가 돼
+ * 타입 검사에서 never 로 무너진다.
+ */
+const DISABLED = true as boolean;
+
 async function main() {
+  // 실수로 돌려서 과금되는 일이 없도록 인자 파싱 전에 막는다.
+  if (DISABLED) {
+    console.error(
+      [
+        "⛔ crawl:google 은 중단됐습니다 — 유료 API(Google Places)를 쓰지 않기로 했습니다.",
+        "",
+        "   매장 사진:  pnpm crawl:naver-photos -- --dry --limit 200   (무과금, 업체제공 사진)",
+        "",
+        "   이미 적재된 google 사진은 그대로 폴백으로 남습니다.",
+        "   되살리려면 scripts/crawl-google.ts 의 DISABLED 를 false 로(월 무료분 확인 필수).",
+      ].join("\n"),
+    );
+    process.exitCode = 1;
+    return;
+  }
+
   const limit = Number(arg("limit") ?? "20");
   const maxPhotos = Number(arg("photos") ?? "5");
   const dry = flag("dry");
@@ -45,8 +95,9 @@ async function main() {
   const enzymeOnly = flag("enzyme"); // 효소찜질만 타겟(네이버 수집분은 open_date 없어 뒤로 밀리므로 직접 지정)
   const sesinOnly = flag("sesin"); // 1인 세신샵만 타겟(효소와 동일 이유)
   // 과금 하드캡(실행당). GCP 할당량과 별개의 코드측 2차 안전장치.
-  const searchBudget = Number(arg("maxsearch") ?? "1000");
-  const photoBudget = Number(arg("maxphoto") ?? "2000");
+  // 기본값 = 월 무료 한도. **이번 달에 이미 쓴 만큼 빼서 넘겨야** 한다(캡은 실행당이지 월누적이 아니다).
+  const searchBudget = Number(arg("maxsearch") ?? "5000");
+  const photoBudget = Number(arg("maxphoto") ?? "1000");
   let usedSearch = 0;
   let usedPhoto = 0;
 
@@ -151,14 +202,6 @@ async function main() {
         continue;
       }
       summary.matched++;
-
-      // websiteUri 는 같은 검색 응답에 공짜로 온다 → 저장해 사이트 크롤이 재사용(추가 검색 0).
-      if (match.websiteUri) {
-        await supabase
-          .from("saunas")
-          .update({ website_url: match.websiteUri })
-          .eq("id", s.id);
-      }
 
       if (dry) {
         console.log(`· ${s.name} → ${match.displayName} | 사진 ${Math.min(match.photos.length, maxPhotos)}장`);

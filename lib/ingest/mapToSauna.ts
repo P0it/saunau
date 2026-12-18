@@ -15,10 +15,22 @@ const H24_RE = /24시|24h|24時/i;
 //    목욕장업에 대개 없으므로 네이버 수집(scripts/crawl-naver-enzyme.ts)이 담당한다.
 const ENZYME_RE = /효소|발효/;
 
-// 장소 유형(venue_type) 분류 신호 — supabase/migrations/0010·0024 백필과 동일하게 유지할 것.
+// 장소 유형(venue_type) 분류 신호 — supabase/migrations/0010·0024·0028 백필과 동일하게 유지할 것.
 // 숙박형: 호텔·리조트·숙소 부속(상호 또는 주소 건물명). 브랜드(루프 사우나/아늑) 포함.
-const LODGING_RE = /호텔|모텔|리조트|레지던스|게스트|호스텔|콘도|펜션|루프\s?사우나|아늑/;
-const LODGING_ADDR_RE = /호텔|모텔|리조트|레지던스|게스트|호스텔|콘도|펜션/;
+//
+// 숙박 브랜드는 상호에 "호텔"을 안 붙이는 경우가 많아(도미인 서울 강남 사우나, 노보텔앰배서더강남,
+// 소노캄고양사우나…) 일반어만으로는 전부 standalone 으로 샌다 → 브랜드명을 명시한다.
+// ※ 여기 넣는 토큰은 **일반 목욕탕 상호와 겹치지 않는 것만**. 겹치는 것(파라다이스·대명·리베라·
+//   신라·조선·팰리스·프리마)은 넣지 않는다 — "파라다이스목욕탕"·"리베라목욕탕"처럼 브랜드와
+//   무관한 동네 목욕탕이 숙박형으로 오분류된다. 같은 이유로 "하얏트"는 단독으로 쓰지 않고
+//   그랜드/파크/리젠시 접두가 붙은 형태만, "라한"은 도로명 "청라한내로"에 걸려 제외했다.
+const LODGING_BRAND_RE =
+  /도미인|dormy|노보텔|머큐어|이비스|앰배서더|쉐라톤|웨스틴|메리어트|코트야드|라마다|베스트웨스턴|인터컨티넨탈|소피텔|힐튼|hilton|반얀트리|아난티|워커힐|인스파이어|시그니엘|롯데호텔|신라스테이|파라다이스시티|씨메르|cimer|그랜드하얏트|파크하얏트|하얏트리젠시|소노캄|소노벨|소노펠리체|소노인터내셔널|켄싱턴|스탠포드|드래곤시티|오크우드|서머셋|프레이저/i;
+const LODGING_RE =
+  /호텔|모텔|리조트|레지던스|게스트|호스텔|콘도|펜션|루프\s?사우나|아늑/;
+// 주소(건물명)로 잡는 신호. 도로명에 흔한 낱말이 섞이지 않도록 브랜드는 최소한만.
+const LODGING_ADDR_RE =
+  /호텔|모텔|리조트|레지던스|게스트|호스텔|콘도|펜션|소노벨|소노캄|소노펠리체|파라다이스시티|드래곤시티/;
 // 커뮤니티형(라벨: 체육·복지시설): 휘트니스·주민체육·복지시설 부속(상호 기준).
 // 스포츠센터·체력단련·청소년수련·레포츠는 체육센터/체육관 표기에서 새던 케이스를 보강.
 const COMMUNITY_RE =
@@ -26,7 +38,12 @@ const COMMUNITY_RE =
 
 /** 장소 유형 분류 — 숙박형 우선(호텔 부속 피트니스/스파는 숙박형으로 본다). */
 function classifyVenue(name: string, address: string | null): VenueType {
-  if (LODGING_RE.test(name) || LODGING_ADDR_RE.test(address ?? "")) return "lodging";
+  if (
+    LODGING_RE.test(name) ||
+    LODGING_BRAND_RE.test(name) ||
+    LODGING_ADDR_RE.test(address ?? "")
+  )
+    return "lodging";
   if (COMMUNITY_RE.test(name)) return "community";
   return "standalone";
 }
