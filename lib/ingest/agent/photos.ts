@@ -187,7 +187,7 @@ async function contactSheet(photos: Buffer[], tileW: number, tileH: number, cols
 }
 
 export const PHOTO_KINDS = [
-  "exterior", "bath", "sauna", "jjimjil", "lounge", "people", "food", "text", "screenshot", "other",
+  "exterior", "bath", "sauna", "jjimjil", "lounge", "people", "decorated", "food", "text", "screenshot", "other",
 ] as const;
 export type PhotoKind = (typeof PHOTO_KINDS)[number];
 /** 앱에 쓰는 종류 = sauna_photos.tag 값. 갤러리 우하단 배지로 보인다. */
@@ -248,13 +248,15 @@ kind:
 - jjimjil: 찜질방·한증막·불가마·소금방·황토방 등 찜질 공간
 - lounge: 로비·카운터·휴게실·수면실·탈의실·매점 공간(사람 없이)
 - people: 사람이 조금이라도 보임(얼굴·몸·손·발·뒷모습·거울에 비친 모습 포함)
+- decorated: 블로거가 편집해 덧붙인 것이 있음 — 스티커·이모티콘·캐릭터·말풍선·화살표·동그라미 표시·
+  사진 위에 얹은 글자·워터마크·로고·프레임·테두리·여러 장을 붙인 콜라주. 아주 작아도 해당
 - food: 음식·음료
 - text: 요금표·안내문·영수증 등 글자가 주인공인 사진
 - screenshot: 지도·앱 화면 캡처·로고 그래픽
 - other: 그 밖(풍경·다른 장소·무관한 사진)
 quality: 선명도·밝기·구도. 흐리거나 어둡거나 기울면 낮게.
-사람이 보이면 다른 무엇이 찍혀 있어도 반드시 people 이다.
-thumb: 목록 화면 썸네일로 가장 알맞은 번호 하나(people·food·text·screenshot·other 제외).
+사람이 보이면 다른 무엇이 찍혀 있어도 반드시 people, 편집 장식이 있으면 반드시 decorated 다.
+thumb: 목록 화면 썸네일로 가장 알맞은 번호 하나(people·decorated·food·text·screenshot·other 제외).
 작게 보여도 무슨 곳인지 한눈에 읽히고 밝고 선명한 것. 없으면 null.
 
 JSON만 출력: {"photos":[{"n":1,"kind":"exterior","quality":4}, ...],"thumb":1}`;
@@ -297,6 +299,7 @@ export async function recheckPhotos(photos: DownloadedPhoto[], venueName: string
 Read 도구로 이미지 파일 {FILE} 을 열어라. 빨간 번호(1~${photos.length})가 붙어 있다.
 아래 중 하나라도 해당하는 번호를 모두 골라라:
 - 사람이 조금이라도 보임(얼굴·몸·손·발·뒷모습·거울·유리에 비친 모습)
+- 스티커·이모티콘·말풍선·화살표·덧붙인 글자·워터마크·로고·프레임·콜라주 등 편집 장식이 있음(아주 작아도)
 - 목욕탕·사우나·찜질방과 무관한 사진(음식·풍경·다른 가게 등)
 - 글자·화면 캡처가 주인공
 애매하면 고른다.

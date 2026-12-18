@@ -5,7 +5,6 @@ import { SaunaImage } from "./SaunaImage";
 import { PhotoReportButton } from "./PhotoReportButton";
 import { AdminPhotoHideButton } from "./AdminPhotoHideButton";
 import { PhotoCredit } from "./PhotoCredit";
-import { PhotoTagBadge } from "./PhotoTagBadge";
 import type { SaunaPhoto } from "@/lib/data/types";
 
 /**
@@ -46,7 +45,6 @@ export function SaunaGallery({
             <PhotoCredit source={currentPhoto.source} />
           </div>
         )}
-        {currentPhoto?.tag && <PhotoTagBadge tag={currentPhoto.tag} />}
       </div>
     );
   }
@@ -92,7 +90,6 @@ export function SaunaGallery({
           <PhotoCredit source={currentPhoto.source} />
         </div>
       )}
-      {currentPhoto?.tag && <PhotoTagBadge tag={currentPhoto.tag} />}
     </div>
   );
 }
