@@ -23,7 +23,7 @@ export const dynamic = "force-dynamic";
 const CUR_COLS =
   "id, name, sido, sigungu, slug, sauna_room_temp_m, sauna_room_temp_f, cold_bath_temp_m, cold_bath_temp_f, " +
   "sauna_room_temp, cold_bath_temp, sauna_kind, has_outdoor, has_sesin, parking_note, has_parking, water_note, " +
-  "hours, price, price_list, field_sources";
+  "hours, hours_json, price, price_list, field_sources";
 
 export async function GET(req: NextRequest) {
   const user = await getAdminUser();

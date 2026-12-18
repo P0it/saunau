@@ -44,7 +44,7 @@ const flag = (name: string) => process.argv.includes(`--${name}`);
 
 const FACT_COLS =
   "sauna_room_temp_m, sauna_room_temp_f, cold_bath_temp_m, cold_bath_temp_f, sauna_room_temp, cold_bath_temp, " +
-  "sauna_kind, has_outdoor, has_sesin, parking_note, has_parking, water_note, field_sources";
+  "sauna_kind, has_outdoor, has_sesin, parking_note, has_parking, water_note, hours, hours_json, price, price_list, field_sources";
 const SELECT = `id, name, sigungu, naver_place_id, website_url, ${FACT_COLS}`;
 
 type Row = SaunaTarget & SaunaFactsRow;

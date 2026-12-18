@@ -6,10 +6,20 @@
  *  - 노천·사우나 종류: 네이버·공식 1건 또는 블로그 2건 이상.
  *  - 세신(true 만): 블로그 1건으로도 반영 — 틀려도 피해가 작고 후기에서 오인될 일이 드묾(2026-12-18 완화).
  *  - 주차·수질 메모: 네이버·공식만. 블로그 단독은 검수 대기.
- *  - 영업시간·요금: 자동 반영하지 않는다 → 관리자 검수(실시간·과거 값이 섞이기 쉬움).
+ *  - 영업시간·요금: 네이버(업주)·공식만, 비어 있을 때 반영(2026-12-18 검수 생략 결정). 블로그는 오래된 값이
+ *    섞이기 쉬워 반영하지 않는다(검수함에만 남음).
  *  - 덮어쓰기 금지: 이미 값이 있고 그 출처가 크롤이 아니면(관리자·에디터·업주·출처 불명) 건드리지 않는다.
  */
 import type { VerifiedFact } from "./verify";
+
+export interface PriceListItem {
+  name: string;
+  price: number | null;
+  priceText: string | null;
+}
+
+/** 대표 요금으로 쓸 항목 이름(성인 1회 입욕). */
+const ADULT = /대인|성인|어른|일반/;
 
 export interface SaunaFactsRow {
   sauna_room_temp_m: number | null;
@@ -24,6 +34,10 @@ export interface SaunaFactsRow {
   parking_note: string | null;
   has_parking: boolean | null;
   water_note: string | null;
+  hours: string | null;
+  hours_json: unknown | null;
+  price: number | null;
+  price_list: PriceListItem[] | null;
   field_sources: Record<string, { source: string; at: string; quote?: string; url?: string }>;
 }
 
@@ -131,16 +145,41 @@ export function decide(facts: VerifiedFact[], cur: SaunaFactsRow, now = new Date
     if (field === "parking_note" && cur.has_parking == null) patch.has_parking = true;
   }
 
+  // ── 영업시간 (네이버·공식, 비어 있을 때만 — 기존 hours_json 이 있으면 그쪽이 더 정확)
+  if (writable("hours", cur.hours == null && cur.hours_json == null)) {
+    const trusted = idxOf((f) => f.field === "hours_text" && TRUSTED.has(f.sourceKind));
+    if (trusted.length) {
+      patch.hours = facts[trusted[0]].value as string;
+      mark("hours", [trusted[0]]);
+    }
+  }
+
+  // ── 요금표 (네이버·공식 항목을 이름별로 모아 한 번에)
+  if (writable("price_list", cur.price_list == null)) {
+    const trusted = idxOf((f) => f.field === "price_item" && TRUSTED.has(f.sourceKind));
+    const byName = new Map<string, number>();
+    for (const i of trusted) {
+      const v = facts[i].value as { name: string; price: number };
+      if (!byName.has(v.name)) byName.set(v.name, i);
+    }
+    if (byName.size) {
+      const winners = [...byName.values()];
+      patch.price_list = winners.map((i) => {
+        const v = facts[i].value as { name: string; price: number };
+        return { name: v.name, price: v.price, priceText: null };
+      });
+      mark("price_list", winners);
+      const adult = patch.price_list.find((p) => ADULT.test(p.name));
+      if (cur.price == null && adult?.price != null) patch.price = adult.price;
+    }
+  }
+
   if (Object.keys(patch).length) patch.field_sources = sources;
   return { patch, accepted };
 }
 
 /** 관리자 승인 시 saunas 패치에 필요한 현재 값(+요금·영업시간). */
-export interface ApprovalRow extends SaunaFactsRow {
-  hours: string | null;
-  price: number | null;
-  price_list: { name: string; price: number | null; priceText: string | null }[] | null;
-}
+export type ApprovalRow = SaunaFactsRow;
 
 /**
  * 관리자가 후보 1건을 승인했을 때의 saunas 패치. 출처는 'admin' 으로 기록되어
@@ -205,7 +244,7 @@ export function patchForApproval(
       const list = (cur.price_list ?? []).filter((p) => p.name !== item.name);
       list.push({ name: item.name, price: item.price, priceText: null });
       patch.price_list = list;
-      if (cur.price == null && /대인|성인|어른|일반/.test(item.name)) patch.price = item.price;
+      if (cur.price == null && ADULT.test(item.name)) patch.price = item.price;
       stamp("price_list");
       break;
     }
