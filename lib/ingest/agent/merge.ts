@@ -3,7 +3,8 @@
  *
  *  - 온도: 네이버(업주)·공식 1건이면 반영. 블로그는 서로 다른 글 2건 이상이 ±2℃ 로 일치하고
  *    12개월 이내일 때만(중앙값).
- *  - 노천·세신(true 만)·사우나 종류: 네이버·공식 1건 또는 블로그 2건 이상.
+ *  - 노천·사우나 종류: 네이버·공식 1건 또는 블로그 2건 이상.
+ *  - 세신(true 만): 블로그 1건으로도 반영 — 틀려도 피해가 작고 후기에서 오인될 일이 드묾(2026-12-18 완화).
  *  - 주차·수질 메모: 네이버·공식만. 블로그 단독은 검수 대기.
  *  - 영업시간·요금: 자동 반영하지 않는다 → 관리자 검수(실시간·과거 값이 섞이기 쉬움).
  *  - 덮어쓰기 금지: 이미 값이 있고 그 출처가 크롤이 아니면(관리자·에디터·업주·출처 불명) 건드리지 않는다.
@@ -98,13 +99,14 @@ export function decide(facts: VerifiedFact[], cur: SaunaFactsRow, now = new Date
     if (v !== cur.cold_bath_temp) { patch.cold_bath_temp = v; sources.cold_bath_temp = { source: "derived", at }; }
   }
 
-  // ── 노천·세신 (true 만 올린다)
+  // ── 노천·세신 (true 만 올린다). 블로그 최소 건수는 필드별
+  const BLOG_MIN = { has_outdoor: 2, has_sesin: 1 } as const;
   for (const field of ["has_outdoor", "has_sesin"] as const) {
     if (cur[field]) continue;
     const all = idxOf((f) => f.field === field && fresh(f, now));
     const trusted = all.filter((i) => TRUSTED.has(facts[i].sourceKind));
     const blogUrls = new Set(all.filter((i) => facts[i].sourceKind === "blog").map((i) => facts[i].sourceUrl));
-    if (trusted.length || blogUrls.size >= 2) { patch[field] = true; mark(field, all); }
+    if (trusted.length || blogUrls.size >= BLOG_MIN[field]) { patch[field] = true; mark(field, all); }
   }
 
   // ── 사우나 종류 (추가만)
