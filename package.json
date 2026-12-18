@@ -29,7 +29,8 @@
     "prune:google-photos": "tsx scripts/prune-google-photos.ts",
     "merge:dupes": "tsx scripts/merge-duplicate-saunas.ts",
     "favicon": "node scripts/make-favicon.mjs",
-    "reapply:facts": "tsx scripts/reapply-facts.ts"
+    "reapply:facts": "tsx scripts/reapply-facts.ts",
+    "crawl:photos": "tsx scripts/crawl-photos-agent.ts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.0",

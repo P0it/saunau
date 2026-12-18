@@ -54,3 +54,6 @@ supabase/.temp/
 .crawl-agent.log
 .crawl-agent.lock
 .crawl-agent-sync.log
+.crawl-photos-done.txt
+.crawl-photos-dry/
+.crawl-photos.log

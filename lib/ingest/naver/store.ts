@@ -30,6 +30,7 @@ export function blogThumbKey(blogUrl: string): string {
 /** 사진 출처 우선순위(높을수록 보존). 대표 썸네일 교체 판단에 쓴다. */
 export type PhotoSourceKind =
   | "naver_crawl"
+  | "naver_blog"
   | "website"
   | "google"
   | "licensed"
@@ -41,6 +42,7 @@ const SOURCE_PRIORITY: Record<string, number> = {
   // 또 국내 업소는 네이버 쪽 자료가 더 많고 정확하다 → 구글은 네이버가 없을 때의 폴백.
   google: 1,
   naver_crawl: 2, // 네이버 업체제공 사진(mediaSource="business")
+  naver_blog: 2, // 블로그·방문자 사진 — 사진 에이전트가 Claude 판정으로 고른 것
   website: 2, // 업체 공식 사이트(권리자 본인 자산)
   licensed: 2,
   editor: 3,
@@ -203,6 +205,35 @@ export async function downloadToStorage(
       width: opt.width,
       height: opt.height,
     };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 이미 받아 둔 이미지 바이트를 최적화 → Storage 업로드. (브라우저로 받은 사진용)
+ * 실패하면 null.
+ */
+export async function uploadBytesToStorage(
+  supabase: SupabaseClient,
+  saunaId: string,
+  key: string,
+  raw: Uint8Array,
+  sourceUrl: string,
+  profile: SizeProfile = "gallery",
+  watermark?: string | null,
+): Promise<StoredPhoto | null> {
+  try {
+    const opt = await optimizeImage(raw, profile, watermark);
+    if (!opt) return null;
+    const storagePath = `${saunaId}/${key}.webp`;
+    const { error } = await supabase.storage
+      .from(BUCKET)
+      .upload(storagePath, opt.buf, { contentType: "image/webp", upsert: true });
+    if (error) return null;
+    const { data } = supabase.storage.from(BUCKET).getPublicUrl(storagePath);
+    if (!data?.publicUrl) return null;
+    return { storagePath, url: data.publicUrl, sourceUrl, width: opt.width, height: opt.height };
   } catch {
     return null;
   }

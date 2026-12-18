@@ -9,6 +9,7 @@ import type { PhotoSource } from "@/lib/data/types";
  */
 const CREDIT: Partial<Record<PhotoSource, string>> = {
   naver_crawl: "네이버 플레이스",
+  naver_blog: "네이버 블로그",
   google: "Google",
   website: "업체 홈페이지",
 };

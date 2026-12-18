@@ -21,6 +21,7 @@ import type { ContentPolicy, PhotoSource } from "@/lib/data/types";
 
 const ALL_SOURCES: PhotoSource[] = [
   "naver_crawl",
+  "naver_blog",
   "website",
   "owner",
   "editor",

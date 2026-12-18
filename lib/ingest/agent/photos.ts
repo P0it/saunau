@@ -1,0 +1,325 @@
+/**
+ * 사진 에이전트 — 업체 사진이 없는 시설의 사진을 **블로그 후기·네이버 사진 탭**에서 찾는다.
+ *
+ *  1) 후보 수집(collectPhotoCandidates): 실제 Chrome 으로 페이지를 열어 <img> 를 모은다.
+ *     - 블로그 후기: 공식 검색 API → 관련성 필터 → m.blog 본문의 사진(se-image-resource)만.
+ *       스티커·지도·프로필 이미지는 제외. 원본은 ?type=w966 으로 받는다.
+ *     - 네이버 플레이스 사진 탭: 방문자·블로그 사진(blogfiles / pup-review-phinf).
+ *  2) 다운로드·1차 거름(downloadCandidates): 작거나 GIF 이거나 같은 사진(경로 동일)이면 버린다.
+ *  3) 선별(judgePhotos): 번호 붙인 모음 이미지(contact sheet)를 claude -p 가 **직접 보고**
+ *     종류·품질을 매긴다. 목욕탕이라 사람이 찍힌 사진은 무조건 제외.
+ *  4) 재확인(recheckPhotos): 고른 사진만 크게 다시 보여 주고 사람·무관 사진을 한 번 더 뺀다.
+ *  5) 크롭(cropForGallery): 4:3, sharp attention(시선이 가는 영역) 기준.
+ *
+ * 저작권: 블로그·방문자 사진은 올린 사람에게 권리가 있다. 저장 시 출처(블로거명)를 박고,
+ * sauna_photos.source_url 에 원문 링크를 남겨 삭제 요청에 대응한다.
+ */
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import sharp from "sharp";
+import { runClaude } from "../describe/generate";
+import { cleanNameForQuery, filterRelevantPosts, searchBlogReviews, type NaverCreds } from "../naver/blogSearch";
+import type { AgentBrowser } from "./browser";
+
+export const PHOTO_MODEL = process.env.PHOTO_MODEL ?? "sonnet";
+
+export interface PhotoCandidate {
+  url: string; // 받을 URL(원본 크기)
+  /** business = 업체 제공(네이버 플레이스), google = 예전에 구글에서 받아 둔 사진(재심사용) */
+  origin: "business" | "blog" | "visitor" | "google";
+  postUrl: string | null; // 출처 원문(블로그 글). 사진 탭에서 링크를 못 찾으면 null
+  blogger: string | null;
+  postedAt: string | null;
+  referer: string;
+}
+
+export interface DownloadedPhoto extends PhotoCandidate {
+  bytes: Buffer;
+  width: number;
+  height: number;
+}
+
+/** 같은 사진 판별 키 — 블로그 사진은 blogfiles/postfiles 호스트만 다르고 경로가 같다. */
+function photoKey(url: string): string {
+  try {
+    return decodeURIComponent(new URL(url).pathname);
+  } catch {
+    return url;
+  }
+}
+
+export function storageKey(c: PhotoCandidate): string {
+  return `agent-${createHash("sha1").update(photoKey(c.url)).digest("hex").slice(0, 12)}`;
+}
+
+export async function collectPhotoCandidates(
+  browser: AgentBrowser,
+  s: { name: string; sigungu: string | null; naver_place_id: string | null },
+  creds: NaverCreds,
+  opts: { maxPosts?: number; perPost?: number; max?: number } = {},
+): Promise<PhotoCandidate[]> {
+  const out: PhotoCandidate[] = [];
+  const seen = new Set<string>();
+  const push = (c: PhotoCandidate) => {
+    const k = photoKey(c.url);
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(c);
+  };
+
+  // 블로그 후기 — 출처(글·블로거·작성일)가 분명해 먼저 담는다
+  const query = `${cleanNameForQuery(s.name)} ${s.sigungu ?? ""}`.trim();
+  const posts = filterRelevantPosts(await searchBlogReviews(query, creds, 15), s)
+    .filter((p) => p.blogUrl.includes("blog.naver.com"))
+    .sort((a, b) => (b.postedAt ?? "").localeCompare(a.postedAt ?? "")) // 최신 글 먼저
+    .slice(0, opts.maxPosts ?? 4);
+  for (const p of posts) {
+    try {
+      const m = p.blogUrl.replace("://blog.naver.com", "://m.blog.naver.com");
+      const imgs = await browser.images(m, { selector: ".se-main-container img.se-image-resource", scrolls: 6 });
+      let n = 0;
+      for (const i of imgs) {
+        if (!/(mblogthumb-phinf|postfiles)\.pstatic\.net|blogfiles\.naver\.net/.test(i.src)) continue;
+        if (/\.gif(\?|$)/i.test(i.src)) continue;
+        push({
+          url: i.src.replace(/\?type=.*$/, "") + "?type=w966",
+          origin: "blog",
+          postUrl: p.blogUrl,
+          blogger: p.bloggerName,
+          postedAt: p.postedAt,
+          referer: "https://m.blog.naver.com/",
+        });
+        if (++n >= (opts.perPost ?? 8)) break;
+      }
+    } catch (e) {
+      if ((e as Error).name === "BlockedError") throw e;
+    }
+  }
+
+  // 네이버 플레이스 사진 탭(방문자·블로그 사진)
+  if (s.naver_place_id) {
+    const imgs = await browser.images(`https://m.place.naver.com/place/${s.naver_place_id}/photo`, {
+      scrolls: 5,
+      mobile: true,
+    });
+    for (const i of imgs) {
+      if (!i.src.includes("search.pstatic.net/common")) continue;
+      const orig = new URL(i.src).searchParams.get("src");
+      if (!orig || /blogpfthumb|profile/.test(orig)) continue; // 블로거 프로필 사진
+      const isBusiness = /ldb-phinf/.test(orig);
+      const isBlog = /blogfiles|postfiles|mblogthumb/.test(orig);
+      if (!isBusiness && !isBlog && !/pup-review-phinf/.test(orig)) continue;
+      push({
+        url: orig.replace(/^http:\/\/blogfiles\.naver\.net/, "https://blogfiles.pstatic.net").replace(/^http:/, "https:"),
+        origin: isBusiness ? "business" : isBlog ? "blog" : "visitor",
+        postUrl: i.href && /blog\.naver\.com/.test(i.href) ? i.href : null,
+        blogger: null,
+        postedAt: null,
+        referer: "https://m.place.naver.com/",
+      });
+    }
+  }
+  // 업체 사진 → 블로그 → 방문자 순으로 앞에 둔다(받을 수 있는 수가 정해져 있어서)
+  const order = { business: 0, blog: 1, visitor: 2, google: 3 } as const;
+  return out.sort((a, b) => order[a.origin] - order[b.origin]).slice(0, opts.max ?? 28);
+}
+
+/** 받아서 크기·형식으로 1차 거름. 너무 작거나 극단적 비율(캡처·배너)은 버린다. */
+export async function downloadCandidates(
+  browser: AgentBrowser,
+  cands: PhotoCandidate[],
+  max = 20,
+): Promise<DownloadedPhoto[]> {
+  const out: DownloadedPhoto[] = [];
+  for (const c of cands) {
+    if (out.length >= max) break;
+    let bytes = await browser.fetchBytes(c.url, c.referer);
+    // blogfiles.pstatic.net 이 안 되면 원래 호스트로 한 번 더
+    if (!bytes && c.url.includes("blogfiles.pstatic.net")) {
+      bytes = await browser.fetchBytes(c.url.replace("https://blogfiles.pstatic.net", "http://blogfiles.naver.net"), c.referer);
+    }
+    if (!bytes || bytes.length < 15_000) continue;
+    try {
+      const m = await sharp(bytes, { failOn: "none" }).rotate().metadata();
+      const w = m.autoOrient?.width ?? m.width ?? 0;
+      const h = m.autoOrient?.height ?? m.height ?? 0;
+      if (m.format === "gif" || Math.min(w, h) < 360 || Math.max(w, h) < 600) continue;
+      if (w / h > 2.4 || h / w > 2.4) continue;
+      out.push({ ...c, bytes, width: w, height: h });
+    } catch {
+      /* 디코드 실패 */
+    }
+  }
+  return out;
+}
+
+/** 번호 붙은 모음 이미지. cols 열, 타일은 비율 유지(contain). */
+async function contactSheet(photos: Buffer[], tileW: number, tileH: number, cols: number): Promise<Buffer> {
+  const rows = Math.ceil(photos.length / cols);
+  const gap = 8;
+  const W = cols * tileW + (cols + 1) * gap;
+  const H = rows * tileH + (rows + 1) * gap;
+  const tiles = await Promise.all(
+    photos.map(async (b, i) => {
+      const img = await sharp(b, { failOn: "none" })
+        .rotate()
+        .resize(tileW, tileH, { fit: "contain", background: "#111" })
+        .toBuffer();
+      const label = Buffer.from(
+        `<svg width="${tileW}" height="${tileH}" xmlns="http://www.w3.org/2000/svg">` +
+          `<rect x="0" y="0" width="64" height="44" fill="#E00000"/>` +
+          `<text x="32" y="33" font-size="30" font-family="Arial" font-weight="bold" fill="#fff" text-anchor="middle">${i + 1}</text></svg>`,
+      );
+      const tile = await sharp(img).composite([{ input: label, top: 0, left: 0 }]).toBuffer();
+      return {
+        input: tile,
+        left: gap + (i % cols) * (tileW + gap),
+        top: gap + Math.floor(i / cols) * (tileH + gap),
+      };
+    }),
+  );
+  return sharp({ create: { width: W, height: H, channels: 3, background: "#333" } })
+    .composite(tiles)
+    .jpeg({ quality: 82 })
+    .toBuffer();
+}
+
+export const PHOTO_KINDS = [
+  "exterior", "bath", "sauna", "jjimjil", "lounge", "people", "food", "text", "screenshot", "other",
+] as const;
+export type PhotoKind = (typeof PHOTO_KINDS)[number];
+/** 앱에 쓰는 종류 = sauna_photos.tag 값. 갤러리 우하단 배지로 보인다. */
+export const USABLE_KINDS = ["exterior", "bath", "sauna", "jjimjil", "lounge"] as const;
+export type PhotoTag = (typeof USABLE_KINDS)[number];
+const USABLE: readonly PhotoKind[] = USABLE_KINDS;
+
+export interface PhotoJudgement {
+  n: number; // 1-based
+  kind: PhotoKind;
+  quality: number; // 1~5
+}
+
+async function askClaude(sheet: Buffer, prompt: string): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), "saunau-photo-"));
+  const file = join(dir, "sheet.jpg").replace(/\\/g, "/");
+  try {
+    writeFileSync(file, sheet);
+    // 도구는 Read 하나, 읽을 수 있는 곳은 이 임시 폴더뿐
+    return await runClaude(prompt.replace("{FILE}", file), 180_000, PHOTO_MODEL, [
+      "--tools",
+      "Read",
+      "--allowedTools",
+      "Read",
+      "--add-dir",
+      dir.replace(/\\/g, "/"),
+      "--strict-mcp-config",
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function parseJson<T>(raw: string): T | null {
+  const m = raw.match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  try {
+    return JSON.parse(m[0]) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** 모음 이미지를 Claude 가 보고 각 사진의 종류·품질을 매긴다. 이미지 저장본도 돌려준다(점검용). */
+export async function judgePhotos(
+  photos: DownloadedPhoto[],
+  venueName: string,
+): Promise<{ judgements: PhotoJudgement[]; thumb: number | null; sheet: Buffer }> {
+  const sheet = await contactSheet(photos.map((p) => p.bytes), 360, 270, 4);
+  const prompt = `목욕탕·사우나 "${venueName}" 앱 상세 화면에 쓸 사진을 고르려고 한다.
+Read 도구로 이미지 파일 {FILE} 을 열어라. 빨간 번호(1~${photos.length})가 붙은 사진 모음이다.
+
+각 번호마다 종류(kind)와 품질(quality 1~5)을 매겨라.
+kind:
+- exterior: 건물 외관·간판·입구
+- bath: 탕·욕조·노천탕·샤워·세신대 등 목욕 공간
+- sauna: 사우나실(건식·습식·히노끼 등 나무 벤치 방)
+- jjimjil: 찜질방·한증막·불가마·소금방·황토방 등 찜질 공간
+- lounge: 로비·카운터·휴게실·수면실·탈의실·매점 공간(사람 없이)
+- people: 사람이 조금이라도 보임(얼굴·몸·손·발·뒷모습·거울에 비친 모습 포함)
+- food: 음식·음료
+- text: 요금표·안내문·영수증 등 글자가 주인공인 사진
+- screenshot: 지도·앱 화면 캡처·로고 그래픽
+- other: 그 밖(풍경·다른 장소·무관한 사진)
+quality: 선명도·밝기·구도. 흐리거나 어둡거나 기울면 낮게.
+사람이 보이면 다른 무엇이 찍혀 있어도 반드시 people 이다.
+thumb: 목록 화면 썸네일로 가장 알맞은 번호 하나(people·food·text·screenshot·other 제외).
+작게 보여도 무슨 곳인지 한눈에 읽히고 밝고 선명한 것. 없으면 null.
+
+JSON만 출력: {"photos":[{"n":1,"kind":"exterior","quality":4}, ...],"thumb":1}`;
+  const raw = await askClaude(sheet, prompt);
+  const parsed = parseJson<{ photos: PhotoJudgement[]; thumb?: number | null }>(raw);
+  const judgements = (parsed?.photos ?? []).filter(
+    (j) => Number.isInteger(j.n) && j.n >= 1 && j.n <= photos.length && PHOTO_KINDS.includes(j.kind),
+  );
+  const thumb = Number.isInteger(parsed?.thumb) ? (parsed!.thumb as number) : null;
+  return { judgements, thumb, sheet };
+}
+
+/**
+ * 판정에서 쓸 사진을 고른다. 외관 1장 + 내부(탕·사우나·기타 내부) 품질순, 최대 max 장.
+ * 대표(첫 장)는 탕·사우나 > 외관 > 내부 순으로 품질 3 이상.
+ */
+export function pickPhotos(judgements: PhotoJudgement[], thumb: number | null, max = 8): PhotoJudgement[] {
+  const ok = judgements.filter((j) => USABLE.includes(j.kind) && j.quality >= 3);
+  const rank: Record<string, number> = { bath: 3, sauna: 3, jjimjil: 3, exterior: 2, lounge: 1 };
+  const sorted = [...ok].sort((a, b) => rank[b.kind] - rank[a.kind] || b.quality - a.quality);
+  const picked: PhotoJudgement[] = [];
+  const exterior = sorted.filter((j) => j.kind === "exterior");
+  for (const j of sorted) {
+    if (picked.length >= max) break;
+    if (j.kind === "exterior" && picked.some((p) => p.kind === "exterior")) continue; // 외관은 1장
+    picked.push(j);
+  }
+  if (!picked.some((p) => p.kind === "exterior") && exterior[0] && picked.length >= max) picked[max - 1] = exterior[0];
+  // Claude 가 고른 썸네일을 맨 앞으로(쓸 수 있는 사진일 때만)
+  const t = ok.find((j) => j.n === thumb);
+  if (t) return [t, ...picked.filter((p) => p.n !== t.n)].slice(0, max);
+  return picked;
+}
+
+/** 고른 사진만 크게 다시 보여 주고 사람·무관 사진 번호를 받는다(이중 안전장치). */
+export async function recheckPhotos(photos: DownloadedPhoto[], venueName: string): Promise<Set<number>> {
+  if (!photos.length) return new Set();
+  const sheet = await contactSheet(photos.map((p) => p.bytes), 640, 480, 2);
+  const prompt = `목욕탕·사우나 "${venueName}" 앱에 공개할 사진 후보다.
+Read 도구로 이미지 파일 {FILE} 을 열어라. 빨간 번호(1~${photos.length})가 붙어 있다.
+아래 중 하나라도 해당하는 번호를 모두 골라라:
+- 사람이 조금이라도 보임(얼굴·몸·손·발·뒷모습·거울·유리에 비친 모습)
+- 목욕탕·사우나·찜질방과 무관한 사진(음식·풍경·다른 가게 등)
+- 글자·화면 캡처가 주인공
+애매하면 고른다.
+JSON만 출력: {"reject":[번호,...]}`;
+  const parsed = parseJson<{ reject: number[] }>(await askClaude(sheet, prompt));
+  // 응답을 못 읽으면 전부 거절(안전 쪽)
+  if (!parsed || !Array.isArray(parsed.reject)) return new Set(photos.map((_, i) => i + 1));
+  return new Set(parsed.reject.filter((n) => Number.isInteger(n)));
+}
+
+/** 4:3 크롭(시선이 가는 영역 기준). 저장 시 store.optimizeImage 가 720px 로 줄인다. */
+export async function cropForGallery(bytes: Buffer): Promise<Buffer> {
+  return sharp(bytes, { failOn: "none" })
+    .rotate()
+    .resize(1200, 900, { fit: "cover", position: sharp.strategy.attention, withoutEnlargement: false })
+    .jpeg({ quality: 90 })
+    .toBuffer();
+}
+
+/** 사진 위 출처 표기 문구. */
+export function creditText(p: PhotoCandidate): string {
+  if (p.origin === "business") return "출처 네이버 플레이스";
+  if (p.origin === "visitor") return "출처 네이버 플레이스 방문자";
+  const who = (p.blogger ?? "").trim().slice(0, 14);
+  return who ? `출처 ${who} · 네이버 블로그` : "출처 네이버 블로그";
+}

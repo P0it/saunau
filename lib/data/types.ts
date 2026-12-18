@@ -99,6 +99,7 @@ export interface Sauna {
  */
 export type PhotoSource =
   | "naver_crawl"
+  | "naver_blog" // 블로그 후기·네이버 방문자 사진(0035) — 사진 에이전트가 골라 넣음
   | "website"
   | "owner"
   | "editor"
@@ -117,7 +118,11 @@ export interface SaunaPhoto {
   height: number | null;
   /** 출처 — 갤러리 출처 표기(저작권 고지)에 쓴다. 운영자 사진('editor')은 표기하지 않는다. */
   source: PhotoSource;
+  /** 사진 종류(0035) — 갤러리 우하단 배지. 판정 안 된 사진은 null. */
+  tag?: PhotoTag | null;
 }
+
+export type PhotoTag = "exterior" | "bath" | "sauna" | "jjimjil" | "lounge";
 
 /**
  * 블로그 후기 링크 카드(클라이언트 안전 형태).

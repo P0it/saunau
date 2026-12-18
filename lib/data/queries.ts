@@ -288,7 +288,7 @@ export async function getSaunaPhotos(saunaId: string): Promise<SaunaPhoto[]> {
   if (!images.show) return [];
   const { data, error } = await supabasePublic
     .from("sauna_photos")
-    .select("id, url, source, width, height, sort_order")
+    .select("id, url, source, width, height, sort_order, tag")
     .eq("sauna_id", saunaId)
     .eq("is_active", true)
     .is("review_id", null) // 후기 첨부 사진은 갤러리에서 제외(후기 카드 전용)
@@ -310,6 +310,7 @@ export async function getSaunaPhotos(saunaId: string): Promise<SaunaPhoto[]> {
       width: r.width ?? null,
       height: r.height ?? null,
       source: r.source, // 출처 표기용(저작권 고지)
+      tag: r.tag ?? null, // 사진 종류 배지
     }));
 }
 
