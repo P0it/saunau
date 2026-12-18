@@ -1,9 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
-import Link from "next/link";
 import {
-  List,
   RefreshCw,
   MapPinned,
   LocateFixed,
@@ -12,42 +10,49 @@ import {
   ChevronLeft,
   Plus,
   Minus,
+  Search,
+  Funnel,
+  X,
 } from "lucide-react";
 import {
   BathhouseChip,
   JjimjilbangChip,
-  LodgingChip,
-  Night24Chip,
+  HotSpringChip,
+  SesinChip,
+  EnzymeChip,
 } from "@/components/illustrations";
 import type {
   Sauna,
   GeoPoint,
   SaunaCategory,
-  VenueType,
   SaunaPhoto,
   BlogReview,
   SaunaReview,
 } from "@/lib/data/types";
-import { VENUE_LABEL } from "@/lib/data/types";
 
-// 지도 상단 컴팩트 칩(네이버식) — 변별력 있는 빠른 필터만. 독립형(≈전체)은 제외.
-// type=탕 종류 축, venue=장소 축. 둘 다 현재 필터를 보존한 채 해당 축만 토글한다.
+// 지도 상단 칩 = **큰 카테고리 축**(네이버지도식 역할 분담).
+// 여기서 "무엇을 찾는가"(목욕탕·찜질방·온천·세신샵·효소)를 택1하고,
+// 그 안의 세부 조건(24시·숙박·온도·세신 유무…)은 필터 시트(깔때기)가 담당한다.
 // 아이콘은 범용 라인 아이콘 대신 서비스 공용 일러스트(components/illustrations)를 쓴다 —
 // 같은 용어(목욕탕·찜질방…)가 홈/지도 어디서나 같은 시각 언어로 읽히게. 색은 일러스트 자체에 있음.
-const TOP_CHIPS: {
+const CATEGORY_CHIPS: {
   label: string;
-  type?: SaunaCategory;
-  venue?: VenueType;
-  open?: "24h";
+  cat: SaunaCategory;
   Illust: ComponentType<{ size?: number }>;
 }[] = [
-  { label: "목욕탕", type: "bathhouse", Illust: BathhouseChip },
-  { label: "찜질방", type: "jjimjilbang", Illust: JjimjilbangChip },
-  { label: "24시 영업", open: "24h", Illust: Night24Chip },
-  { label: VENUE_LABEL.lodging, venue: "lodging", Illust: LodgingChip },
-  // 커뮤니티(체육·복지시설)는 변별력·이름 모호성 탓에 상단 빠른칩에서 제외.
-  // 필터 시트의 '장소 유형'에는 그대로 남아있다(FilterSheet VENUE_CHIPS).
+  { label: "목욕탕", cat: "bathhouse", Illust: BathhouseChip },
+  { label: "찜질방", cat: "jjimjilbang", Illust: JjimjilbangChip },
+  { label: "온천", cat: "hot_spring", Illust: HotSpringChip },
+  { label: "세신샵", cat: "sesin", Illust: SesinChip },
+  { label: "효소", cat: "enzyme", Illust: EnzymeChip },
 ];
+
+// 카테고리를 안 고른 기본 상태("전체")에서 지도에 띄우지 않는 틈새 카테고리.
+// 목욕탕을 찾는 사람에게 1인 세신샵·효소찜질은 과잉정보라 핀만 어수선해진다 —
+// 해당 칩을 켜면 그때 보인다(칩이 곧 그 카테고리로 들어가는 문).
+function isNicheCategory(s: Sauna): boolean {
+  return s.is_sesin_shop || s.is_enzyme;
+}
 import { MapSidePanel, MapDetailPanel } from "@/components/map/MapSidePanel";
 import {
   BottomSheet,
@@ -161,6 +166,8 @@ const SIDO_SHORT: Record<string, string> = {
   전북특별자치도: "전북",
   강원특별자치도: "강원",
   제주특별자치도: "제주",
+  // 행정통합 후 명칭. 접미사 규칙에 맡기면 "전남광주통합"이 되어 읽기 나쁘다.
+  전남광주통합특별시: "전남·광주",
 };
 // 시·도 버블의 앉을 자리 — 소속 매장의 평균 좌표를 쓰면 경기도처럼 서울을 감싸는
 // 지역의 중심이 서울 한복판에 찍혀 두 버블이 완전히 포개진다. 도청·시청 소재지를 쓴다.
@@ -236,7 +243,9 @@ export function NaverMapView({
     [saunaList],
   );
   const withLoc = useMemo(() => {
-    const base = located.filter((s) => matchesFilters(s, sheet));
+    // 카테고리를 안 고른 기본 상태에선 틈새(세신샵·효소)를 뺀다 — 상단 칩으로 켤 수 있다.
+    const niche = sheet.types.length === 0 ? located.filter((s) => !isNicheCategory(s)) : located;
+    const base = niche.filter((s) => matchesFilters(s, sheet));
     const term = query.trim().toLowerCase();
     if (!term) return base;
     // /search 와 동일한 필드 매칭(상호·시군구·동·주소) — 지도 위에서 그대로 좁힌다.
@@ -445,48 +454,20 @@ export function NaverMapView({
     if (m) m.setZoom(m.getZoom() + delta, true);
   }
 
-  // 상단 카테고리 칩 — 단일 카테고리 빠른 필터(고급 필터는 초기화).
+  // 상단 카테고리 칩 — 택1. 같은 칩을 다시 누르면 해제되어 "전체"로 돌아간다.
+  // 카테고리 축만 바꾸고 세부 조건(24시·숙박·온도…)은 그대로 둔다 — 축이 다르니 서로 안 건드린다.
   function pickCategory(cat: SaunaCategory | null) {
-    const next = { ...DEFAULT_FILTERS, types: cat ? [cat] : [] };
+    const next: SheetFilters = { ...sheet, types: cat ? [cat] : [] };
     setSheet(next);
     setSheetDraft(next);
-    const filtered = located.filter((s) => matchesFilters(s, next));
+    const pool = cat ? located : located.filter((s) => !isNicheCategory(s));
+    const filtered = pool.filter((s) => matchesFilters(s, next));
     suppressPanRef.current = true;
     setSelected(filtered[0]?.id ?? null);
     setPanelId(null); // 목록으로
   }
-  // 상단 컴팩트 칩 토글 — 현재 필터를 보존한 채 해당 축(type/venue)만 켜고 끈다.
-  function toggleTopChip(c: (typeof TOP_CHIPS)[number]) {
-    let next: SheetFilters;
-    if (c.open) {
-      next = { ...sheet, open: sheet.open === c.open ? "any" : c.open };
-    } else if (c.venue) {
-      const venues = sheet.venues.includes(c.venue)
-        ? sheet.venues.filter((x) => x !== c.venue)
-        : [...sheet.venues, c.venue];
-      next = { ...sheet, venues };
-    } else {
-      const t = c.type!;
-      const types = sheet.types.includes(t)
-        ? sheet.types.filter((x) => x !== t)
-        : [...sheet.types, t];
-      next = { ...sheet, types };
-    }
-    setSheet(next);
-    setSheetDraft(next);
-    const filtered = located.filter((s) => matchesFilters(s, next));
-    suppressPanRef.current = true;
-    setSelected(filtered[0]?.id ?? null);
-    setPanelId(null);
-  }
-  const isTopChipActive = (c: (typeof TOP_CHIPS)[number]) =>
-    c.open
-      ? sheet.open === c.open
-      : c.venue
-        ? sheet.venues.includes(c.venue)
-        : sheet.types.includes(c.type!);
 
-  // 칩 활성: 단일 타입 필터일 때만(고급 필터 조합은 칩 비활성).
+  // 칩 활성 = 그 카테고리 하나만 걸려 있을 때(세부 조건은 무관).
   const activeCategory: SaunaCategory | null =
     sheet.kinds.length === 0 &&
     sheet.sesin === "any" &&
@@ -886,41 +867,89 @@ export function NaverMapView({
         </div>
       )}
 
-      {/* 상단 컴팩트 칩 — 네이버식(지도 위 떠있음). 변별력 있는 빠른 필터. 패널 오른쪽 오프셋. */}
-      {status === "ready" && !showFallback && (
+      {/* ── 지도 상단 오버레이 — 검색(모바일) + 카테고리 칩(네이버식) ──
+          지도가 주인공이라 "무엇을 찾는가"는 시트를 열지 않고도 손에 닿아야 한다.
+          데스크톱은 검색이 좌측 패널에 있으므로 칩만, 패널 폭만큼 오른쪽으로 민다. */}
+      {status === "ready" && !showFallback && !(panelSauna && !isDesktop) && (
         <div
-          className={`absolute top-[14px] z-[7] hidden items-center gap-[7px] md:flex ${
-            collapsed ? "left-[44px]" : "left-[416px]"
+          className={`absolute top-[12px] z-[7] flex flex-col gap-[8px] lg:top-[14px] ${
+            isDesktop
+              ? collapsed
+                ? "left-[44px] right-[76px]"
+                : "left-[416px] right-[76px]"
+              : "inset-x-[12px]"
           }`}
         >
-          {TOP_CHIPS.map((c) => {
-            const active = isTopChipActive(c);
-            const Illust = c.Illust;
-            return (
+          {/* 모바일 검색 — 지도를 떠나지 않고 그 자리에서 핀·목록을 좁힌다. 우측은 세부 조건(필터 시트). */}
+          {!isDesktop && (
+            <div className="flex items-center gap-[8px]">
+              <div className="flex h-[44px] flex-1 items-center gap-[8px] rounded-full bg-white px-[14px] shadow-[0_3px_12px_rgba(0,0,0,0.18)]">
+                <Search size={17} className="flex-none text-muted" />
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="상호·지역 검색"
+                  className="w-full bg-transparent text-[14px] text-ink outline-none placeholder:text-muted"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    aria-label="검색어 지우기"
+                    onClick={() => setQuery("")}
+                    className="flex-none text-muted active:text-ink"
+                  >
+                    <X size={15} />
+                  </button>
+                )}
+              </div>
               <button
-                key={c.label}
                 type="button"
-                onClick={() => toggleTopChip(c)}
-                aria-pressed={active}
-                className="flex flex-none items-center gap-[7px] rounded-full py-[6px] pl-[6px] pr-[14px] text-[13px] font-semibold shadow-[0_3px_12px_rgba(0,0,0,0.18)] transition-colors"
-                style={
-                  active
-                    ? { background: "var(--color-brand)", color: "#fff" }
-                    : { background: "#fff", color: "var(--color-ink)" }
-                }
+                onClick={() => {
+                  setSheetDraft(sheet);
+                  setSheetOpen(true);
+                }}
+                aria-label="세부 조건 필터"
+                className="relative flex h-[44px] w-[44px] flex-none items-center justify-center rounded-full bg-white text-ink shadow-[0_3px_12px_rgba(0,0,0,0.18)] active:scale-95"
               >
-                {/* 다색 일러스트는 currentColor 틴트가 안 되므로, 활성(빨강)/비활성(흰)
-                    어느 칩에서도 또렷하게 보이도록 둥근 토큰 배경에 얹는다. */}
-                <span
-                  className="flex h-[22px] w-[22px] flex-none items-center justify-center rounded-full"
-                  style={{ background: active ? "#fff" : "#F4F2EF" }}
-                >
-                  <Illust size={17} />
-                </span>
-                {c.label}
+                <Funnel size={18} />
+                {filterActive && (
+                  <span className="absolute right-[10px] top-[10px] h-[7px] w-[7px] rounded-full bg-brand" />
+                )}
               </button>
-            );
-          })}
+            </div>
+          )}
+
+          {/* 카테고리 칩 — 택1. 다시 누르면 해제(= 전체). 좁은 화면에선 가로 스크롤. */}
+          <div className="no-scrollbar flex items-center gap-[7px] overflow-x-auto">
+            {CATEGORY_CHIPS.map((c) => {
+              const active = activeCategory === c.cat;
+              const Illust = c.Illust;
+              return (
+                <button
+                  key={c.cat}
+                  type="button"
+                  onClick={() => pickCategory(active ? null : c.cat)}
+                  aria-pressed={active}
+                  className="flex flex-none items-center gap-[7px] rounded-full py-[6px] pl-[6px] pr-[14px] text-[13px] font-semibold shadow-[0_3px_12px_rgba(0,0,0,0.18)] transition-colors"
+                  style={
+                    active
+                      ? { background: "var(--color-brand)", color: "#fff" }
+                      : { background: "#fff", color: "var(--color-ink)" }
+                  }
+                >
+                  {/* 다색 일러스트는 currentColor 틴트가 안 되므로, 활성(빨강)/비활성(흰)
+                      어느 칩에서도 또렷하게 보이도록 둥근 토큰 배경에 얹는다. */}
+                  <span
+                    className="flex h-[22px] w-[22px] flex-none items-center justify-center rounded-full"
+                    style={{ background: active ? "#fff" : "#F4F2EF" }}
+                  >
+                    <Illust size={17} />
+                  </span>
+                  {c.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -956,31 +985,8 @@ export function NaverMapView({
         </div>
       )}
 
-      {/* floating "리스트로 보기" — 화면 하단 중앙(리스트뷰의 "지도로 보기"와 대칭).
-          데스크톱은 좌측 패널 폭만큼 오프셋해 '남은 지도 영역' 중앙에 둔다. */}
-      {status === "ready" && !showFallback && (
-        <div
-          style={floatBottom(12)}
-          className={`pointer-events-none absolute bottom-[186px] right-0 z-[6] flex justify-center transition-[left] duration-300 lg:bottom-[24px] ${
-            collapsed
-              ? panelSauna
-                ? "left-0 lg:left-[400px]"
-                : "left-0"
-              : panelSauna
-                ? "left-0 sm:left-[400px] lg:left-[800px]"
-                : "left-0 sm:left-[400px]"
-          }`}
-        >
-          <Link
-            href="/list"
-            aria-label="리스트로 보기"
-            className="pointer-events-auto flex h-[40px] items-center gap-[5px] rounded-full bg-white px-[16px] text-[13px] font-semibold text-brand shadow-[0_3px_12px_rgba(245,64,44,0.16)] active:scale-95"
-          >
-            <List size={15} />
-            리스트로 보기
-          </Link>
-        </div>
-      )}
+      {/* "리스트로 보기" 버튼은 뺐다 — 바텀시트가 곧 목록이고 하단 탭에도 '찾기'가 있다.
+          지도 위 버튼이 하나 줄어야 '이 지역 재검색'이 눈에 들어온다. */}
 
       {/* 우측 기능 레일 — 줌(위) · 현재 위치(맨 아래). 하단 정렬. */}
       {status === "ready" && (
@@ -1131,6 +1137,7 @@ export function NaverMapView({
           zClassName="z-[8]"
           peekPx={SHEET_HANDLE_PX}
           restRatio={0.62}
+          startAt="peek"
           handleRef={sheetRef}
           onCoverChange={setListCover}
         >
@@ -1150,6 +1157,7 @@ export function NaverMapView({
               filterActive={filterActive}
               query={query}
               onQueryChange={setQuery}
+              showControls={false}
             />
           </div>
           {panelSauna && (

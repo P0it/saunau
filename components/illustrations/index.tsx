@@ -154,6 +154,42 @@ export function Night24Chip({ size = 18, className }: ChipIllustProps) {
   );
 }
 
+/** 세신샵 — 하늘색 세신 침대 + 흰 수건 + 초록 때수건 (SesinScene 모티프 압축) */
+export function SesinChip({ size = 18, className }: ChipIllustProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className={className} aria-hidden="true">
+      {/* 침대 위 소품 — 흰 수건 한 장 + 초록 때수건(이태리타올) */}
+      <rect x="3.6" y="6.6" width="7" height="4" rx="2" fill="#fff" stroke="#E2EFF1" strokeWidth=".8" />
+      <line x1="7.1" y1="6.9" x2="7.1" y2="10.3" stroke="#E2EFF1" strokeWidth="1" />
+      <rect x="13.2" y="6.2" width="6.8" height="4.4" rx="1.5" fill="#2E8B57" />
+      <rect x="13.2" y="6.2" width="6.8" height="1.3" rx=".65" fill="#3FA76A" />
+      {/* 세신 침대 — 상판 + 매트 + 다리 */}
+      <rect x="2.4" y="11" width="19.2" height="3.8" rx="1.9" fill="#86C5D4" />
+      <rect x="4" y="14.4" width="16" height="2.6" rx="1.3" fill="#AFDBE5" />
+      <rect x="5.2" y="16.8" width="2.2" height="3.4" rx="1.1" fill="#9FCEDA" />
+      <rect x="16.6" y="16.8" width="2.2" height="3.4" rx="1.1" fill="#9FCEDA" />
+    </svg>
+  );
+}
+
+/** 효소찜질 — 따뜻한 모래언덕에 파묻힌 사람 + 빨강 김 (SandBathScene 모티프 압축) */
+export function EnzymeChip({ size = 18, className }: ChipIllustProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className={className} aria-hidden="true">
+      <path d="M17.6 8.4c-1.1-1.1 1.1-2.1 0-3.2" stroke="#F5402C" strokeWidth="1.6" strokeLinecap="round" />
+      <path d="M20.8 9c-1.1-1.1 1.1-2.1 0-3.2" stroke="#F5402C" strokeWidth="1.6" strokeLinecap="round" />
+      {/* 파묻힌 사람 — 얼굴 + 흰 두건 */}
+      <circle cx="9" cy="12.6" r="3" fill="#FCD9BD" />
+      <path d="M6 12.4a3 2.9 0 0 1 6 0v.8a3 2.1 0 0 0-6 0z" fill="#F4F1EA" stroke="#D8D2C7" strokeWidth=".7" />
+      <circle cx="7.9" cy="13.2" r=".55" fill="#3A3632" />
+      <circle cx="10.1" cy="13.2" r=".55" fill="#3A3632" />
+      {/* 모래언덕(위 밝은 모래 / 아래 진한 모래) */}
+      <path d="M1.6 17.4c3.4-3 6.6-3.2 10.4-1.6 2.6 1.1 6.4 1.1 10.4-.6v2.2z" fill="#E7C893" />
+      <path d="M1.6 17.2c6.8-1.6 13.6-1.6 20.8 0v2.1a1.6 1.6 0 0 1-1.6 1.6H3.2a1.6 1.6 0 0 1-1.6-1.6z" fill="#DDB877" />
+    </svg>
+  );
+}
+
 /** 온천 — 파란 노천탕 + 빨강 김 (HotSpringIllust 모티프 압축). 칩엔 미사용이나 용어 일관성용 보유 */
 export function HotSpringChip({ size = 18, className }: ChipIllustProps) {
   return (

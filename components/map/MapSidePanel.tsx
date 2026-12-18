@@ -57,6 +57,7 @@ export function MapSidePanel({
   filterActive,
   query,
   onQueryChange,
+  showControls = true,
 }: {
   saunas: Sauna[];
   loading?: boolean;
@@ -69,6 +70,8 @@ export function MapSidePanel({
   filterActive: boolean;
   query: string;
   onQueryChange: (v: string) => void;
+  /** 헤더의 검색·카테고리 칩 노출. 모바일은 이 조작부가 지도 위에 있으므로 false. */
+  showControls?: boolean;
 }) {
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-card">
@@ -84,6 +87,7 @@ export function MapSidePanel({
         filterActive={filterActive}
         query={query}
         onQueryChange={onQueryChange}
+        showControls={showControls}
       />
     </div>
   );
@@ -143,6 +147,7 @@ function ListView({
   filterActive,
   query,
   onQueryChange,
+  showControls = true,
 }: {
   saunas: Sauna[];
   loading?: boolean;
@@ -155,6 +160,7 @@ function ListView({
   filterActive: boolean;
   query: string;
   onQueryChange: (v: string) => void;
+  showControls?: boolean;
 }) {
   // "이 지역 재검색"·필터·검색으로 목록이 통째로 바뀌면 맨 위부터 다시 읽혀야 한다 —
   // 스크롤이 남아있으면 새 결과 중간이 보여 "안 바뀐 것"처럼 읽힌다.
@@ -166,7 +172,10 @@ function ListView({
   return (
     <div className="flex h-full flex-col">
       <header className="flex-none border-b border-[#EEECE8]">
-        {/* 검색 + 필터 + 접기 — 지도를 떠나지 않고 그 자리에서 목록·마커를 좁힌다. */}
+        {/* 검색 + 필터 + 카테고리 칩 — 데스크톱 좌측 패널에서만.
+            모바일은 같은 조작부가 지도 위에 떠 있어 여기 두면 중복이다(시트는 결과만 보여준다). */}
+        {showControls && (
+          <>
         <div className="flex items-center gap-[8px] px-[12px] pt-[12px]">
           <div className="flex h-[42px] flex-1 items-center gap-[8px] rounded-full bg-[#F4F2EF] px-[14px]">
             <Search size={17} className="flex-none text-muted" />
@@ -215,8 +224,14 @@ function ListView({
             </Chip>
           ))}
         </div>
+          </>
+        )}
 
-        <div className="px-[16px] pb-[10px] text-[13px] font-bold text-ink">
+        <div
+          className={`px-[16px] pb-[10px] text-[13px] font-bold text-ink ${
+            showControls ? "" : "pt-[2px]"
+          }`}
+        >
           {query.trim() ? (
             <>
               ‘{query.trim()}’ 검색{" "}
