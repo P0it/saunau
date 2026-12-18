@@ -17,6 +17,7 @@
     "crawl:naver-sesin": "tsx scripts/crawl-naver-sesin.ts",
     "derive:price": "tsx scripts/derive-price.ts",
     "crawl:google": "tsx scripts/crawl-google.ts",
+    "crawl:agent": "tsx scripts/crawl-agent.ts",
     "describe": "tsx scripts/describe.ts",
     "import:articles": "tsx scripts/import-articles.ts",
     "flag": "tsx scripts/flag.ts",
@@ -52,6 +53,7 @@
     "dotenv": "^17.4.2",
     "eslint": "^9",
     "eslint-config-next": "16.2.9",
+    "playwright-core": "^1.66.0",
     "tailwindcss": "^4",
     "tsx": "^4.22.4",
     "typescript": "^5"

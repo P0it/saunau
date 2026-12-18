@@ -12,12 +12,17 @@ import type { DescribeResult } from "./types";
 
 const MODEL = process.env.DESCRIBE_MODEL ?? "claude-sonnet-4-6";
 
-/** 프롬프트 1건 → claude CLI 실행 → 원문 result 텍스트. */
-function runClaude(prompt: string, timeoutMs = 90_000): Promise<string> {
+/** 프롬프트 1건 → claude CLI 실행 → 원문 result 텍스트. (crawl-agent 도 재사용) */
+export function runClaude(
+  prompt: string,
+  timeoutMs = 90_000,
+  model: string = MODEL,
+  extraArgs: string[] = [],
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(
       "claude",
-      ["-p", "--model", MODEL, "--output-format", "json"],
+      ["-p", "--model", model, "--output-format", "json", ...extraArgs],
       { shell: true }, // Windows: claude.cmd 해석
     );
     let out = "";
