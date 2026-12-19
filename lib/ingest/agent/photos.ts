@@ -116,6 +116,8 @@ const SUMMARY_POST = /총정리|모음|리스트/;
  *  - 상호(공백 무시)가 제목에 있거나, 본문에 3번 이상 — 한두 번 지나가는 언급은 안 친다.
  *    제목에 상호가 없는데 시설 낱말(탕·온천·호텔…)이 있으면 다른 시설 글로 보고 뺀다
  */
+const GENERIC_NAME = /^(해수탕|목욕탕|대중탕|공중목욕탕|사우나|찜질방|한증막|불가마|온천|온천탕|스파|해수찜)$/;
+
 export function postIsAbout(
   s: { name: string; sido?: string | null; sigungu: string | null },
   title: string,
@@ -125,6 +127,8 @@ export function postIsAbout(
   if (region.length && !region.some((r) => mentionsPlace(body, r))) return { ok: false, why: "지역 불일치" };
   const key = nameKey(s.name);
   if (!key) return { ok: false, why: "상호 없음" };
+  // 상호가 '해수탕'·'목욕탕' 같은 일반명사면 어느 글이 이 집 얘기인지 가릴 수 없다 — 블로그는 쓰지 않는다
+  if (GENERIC_NAME.test(key)) return { ok: false, why: "상호가 일반명사" };
   const inTitle = title.replace(/\s+/g, "").toLowerCase().includes(key);
   if (MULTI_POST.test(title)) return { ok: false, why: "여러 곳 비교·정리 글" };
   if (SUMMARY_POST.test(title) && !inTitle) return { ok: false, why: "정리 글" };
