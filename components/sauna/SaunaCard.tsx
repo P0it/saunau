@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Flame } from "lucide-react";
 import type { Sauna } from "@/lib/data/types";
-import { SaunaImage } from "./SaunaImage";
+import { CardPhotoCarousel } from "./CardPhotoCarousel";
 import { TempHeadline } from "./TempHeadline";
 import { TypeBadge } from "./TypeBadge";
 import { FavoriteScrubber } from "./FavoriteScrubber";
@@ -44,11 +44,14 @@ export function SaunaCard({ sauna }: { sauna: Sauna }) {
     >
       <div className="relative h-[150px] w-full">
         {/* 사진 정책(킬스위치·출처)은 쿼리 계층에서 적용됨 → src=null 이면 plain 폴백 */}
-        <SaunaImage
-          src={sauna.thumbnail_url}
+        {/* 썸네일 → 화면 근처에서 갤러리 사진을 받아 가로 스와이프 */}
+        <CardPhotoCarousel
+          saunaId={sauna.id}
+          thumbnail={sauna.thumbnail_url}
           alt={sauna.name}
           sizes="(max-width: 430px) 100vw, 430px"
           grayscale={closed}
+          disabled={closed}
         />
         {closed && (
           <div className="absolute inset-0 flex items-center justify-center bg-[rgba(34,32,30,0.42)]">

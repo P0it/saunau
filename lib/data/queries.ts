@@ -315,6 +315,37 @@ export async function getSaunaPhotos(saunaId: string): Promise<SaunaPhoto[]> {
 }
 
 /**
+ * 목록 카드 스와이프용 — 여러 매장의 갤러리 사진 URL 을 한 번에(배치) 가져온다.
+ * getSaunaPhotos 와 같은 정책·필터(출처 허용, 후기 첨부 제외, url 중복 제거)를 따르고,
+ * 매장당 최대 perSauna 장만 남긴다. 반환: saunaId → url[] (sort_order 순).
+ */
+export async function getSaunaPhotoUrls(
+  saunaIds: string[],
+  perSauna = 6,
+): Promise<Record<string, string[]>> {
+  const out: Record<string, string[]> = {};
+  if (!saunaIds.length) return out;
+  const { images } = await getContentPolicy();
+  if (!images.show) return out;
+  const { data, error } = await supabasePublic
+    .from("sauna_photos")
+    .select("sauna_id, url, source, sort_order")
+    .in("sauna_id", saunaIds)
+    .eq("is_active", true)
+    .is("review_id", null)
+    .order("sort_order", { ascending: true })
+    .limit(saunaIds.length * 20);
+  if (error) throw error;
+  for (const r of (data ?? []) as any[]) {
+    if (!images.allowedSources.includes(r.source)) continue;
+    const list = (out[r.sauna_id] ??= []);
+    if (list.length >= perSauna || list.includes(r.url)) continue;
+    list.push(r.url);
+  }
+  return out;
+}
+
+/**
  * 블로그 후기 링크 카드. blog_reviews_enabled OFF 면 빈 배열(섹션 통째 숨김).
  * blog_url(원문 링크아웃)은 노출, thumb_url 은 우리 Storage 재호스팅분 + 이미지 정책 적용.
  */
