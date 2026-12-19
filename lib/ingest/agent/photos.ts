@@ -111,7 +111,8 @@ const LIST_POST = /\d+\s*(곳|군데)|총정리|모음|리스트|베스트|best|
  * 블로그 글이 이 시설 이야기인지.
  *  - 정리 글(제목) 아님
  *  - 본문에 지역명(regionTokens)
- *  - 상호(공백 무시)가 제목에 있거나, 본문에 3번 이상 — 한두 번 지나가는 언급은 안 친다
+ *  - 상호(공백 무시)가 제목에 있거나, 본문에 3번 이상 — 한두 번 지나가는 언급은 안 친다.
+ *    제목에 상호가 없는데 시설 낱말(탕·온천·호텔…)이 있으면 다른 시설 글로 보고 뺀다
  */
 export function postIsAbout(
   s: { name: string; sido?: string | null; sigungu: string | null },
@@ -124,6 +125,8 @@ export function postIsAbout(
   const key = nameKey(s.name);
   if (!key) return { ok: false, why: "상호 없음" };
   if (title.replace(/\s+/g, "").toLowerCase().includes(key)) return { ok: true };
+  // 제목이 시설을 가리키는데 우리 상호가 아니면 다른 시설 글("덕산 세심천 온천호텔" 글 속 덕원장 언급)
+  if (/탕|사우나|온천|찜질|스파|호텔|리조트|한증막/.test(title)) return { ok: false, why: "제목이 다른 시설" };
   const mentions = body.replace(/\s+/g, "").toLowerCase().split(key).length - 1;
   return mentions >= 3 ? { ok: true } : { ok: false, why: `상호 언급 ${mentions}회` };
 }
