@@ -95,7 +95,14 @@ export class AgentBrowser {
    */
   async images(
     url: string,
-    opts: { selector?: string; scrolls?: number; settleMs?: number; mobile?: boolean } = {},
+    opts: {
+      selector?: string;
+      scrolls?: number;
+      settleMs?: number;
+      mobile?: boolean;
+      /** 도착한 주소에 이 경로가 없으면(다른 탭으로 넘어감) 빈 배열 — 엉뚱한 영역의 사진을 줍지 않게. */
+      requirePath?: string;
+    } = {},
   ): Promise<PageImage[]> {
     const ctx = opts.mobile ? this.mobile : this.ctx;
     if (!ctx) throw new Error("AgentBrowser.open() 먼저");
@@ -108,6 +115,7 @@ export class AgentBrowser {
       if (BLOCK_SIGNS.some((s) => head.includes(s.toLowerCase()))) {
         throw new BlockedError(`차단/캡차 감지: ${url}`);
       }
+      if (opts.requirePath && !new URL(page.url()).pathname.includes(opts.requirePath)) return [];
       for (let i = 0; i < (opts.scrolls ?? 4); i++) {
         await page.mouse.wheel(0, 2500);
         await page.waitForTimeout(700);

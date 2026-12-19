@@ -98,11 +98,14 @@ export async function collectPhotoCandidates(
     }
   }
 
-  // 네이버 플레이스 사진 탭(방문자·블로그 사진)
+  // 네이버 플레이스 사진 탭(방문자·블로그 사진).
+  // 사진이 없는 곳은 /photo 가 /home 으로 넘어가고, 홈 아래 '주변 맛집·카페' 에 다른 가게 사진이
+  // 깔린다 — 그걸 주워 오지 않도록 사진 탭에 실제로 도착했을 때만 모은다.
   if (s.naver_place_id) {
     const imgs = await browser.images(`https://m.place.naver.com/place/${s.naver_place_id}/photo`, {
       scrolls: 5,
       mobile: true,
+      requirePath: "/photo",
     });
     for (const i of imgs) {
       if (!i.src.includes("search.pstatic.net/common")) continue;
