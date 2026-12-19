@@ -118,6 +118,14 @@ const SUMMARY_POST = /총정리|모음|리스트/;
  */
 const GENERIC_NAME = /^(해수탕|목욕탕|대중탕|공중목욕탕|사우나|찜질방|한증막|불가마|온천|온천탕|스파|해수찜)$/;
 
+/** 본문 네이버 지도 카드에 적힌 주소의 첫 시군구들 */
+export function mapCardRegions(body: string): string[] {
+  const out: string[] = [];
+  const re = /NAVER Corp\.[^\n]{0,60}?(?:특별시|광역시|특별자치시|특별자치도|도)\s+([가-힣]+(?:시|군|구))\s/g;
+  for (const m of body.matchAll(re)) out.push(m[1]);
+  return out;
+}
+
 export function postIsAbout(
   s: { name: string; sido?: string | null; sigungu: string | null },
   title: string,
@@ -125,6 +133,13 @@ export function postIsAbout(
 ): { ok: boolean; why?: string } {
   const region = regionTokens(s.sido, s.sigungu);
   if (region.length && !region.some((r) => mentionsPlace(body, r))) return { ok: false, why: "지역 불일치" };
+  // 본문의 네이버 지도 카드("© NAVER Corp. 상호 주소")는 글이 가리키는 곳을 정확히 말한다 —
+  // 카드가 있는데 시군구가 하나도 맞지 않으면 같은 이름의 다른 지점 글이다
+  const cards = mapCardRegions(body);
+  if (cards.length && s.sigungu) {
+    const want = s.sigungu.split(/\s+/)[0];
+    if (!cards.some((c) => c === want)) return { ok: false, why: `지도 주소가 ${cards[0]}` };
+  }
   const key = nameKey(s.name);
   if (!key) return { ok: false, why: "상호 없음" };
   // 상호가 '해수탕'·'목욕탕' 같은 일반명사면 어느 글이 이 집 얘기인지 가릴 수 없다 — 블로그는 쓰지 않는다
