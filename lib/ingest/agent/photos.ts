@@ -144,6 +144,14 @@ export function postIsAbout(
   if (!key) return { ok: false, why: "상호 없음" };
   // 상호가 '해수탕'·'목욕탕' 같은 일반명사면 어느 글이 이 집 얘기인지 가릴 수 없다 — 블로그는 쓰지 않는다
   if (GENERIC_NAME.test(key)) return { ok: false, why: "상호가 일반명사" };
+  // '목포사우나'·'양산 수 사우나'처럼 지역명+일반명사인 상호도 마찬가지 — 블로그 제목의 "[목포사우나추천]" 같은
+  // 검색어와 구별이 안 돼 다른 시설 글이 잡힌다
+  const stems = [s.sido, ...(s.sigungu ?? "").split(/\s+/)]
+    .filter((x): x is string => !!x)
+    .map((x) => x.replace(/(특별자치시|특별자치도|특별시|광역시|시|군|구|도)$/, ""))
+    .filter((x) => x.length >= 2);
+  if (stems.some((st) => key.startsWith(st) && GENERIC_NAME.test(key.slice(st.length))))
+    return { ok: false, why: "상호가 지역명+일반명사" };
   const inTitle = title.replace(/\s+/g, "").toLowerCase().includes(key);
   if (MULTI_POST.test(title)) return { ok: false, why: "여러 곳 비교·정리 글" };
   if (SUMMARY_POST.test(title) && !inTitle) return { ok: false, why: "정리 글" };
