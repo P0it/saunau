@@ -20,6 +20,7 @@
 import { config } from "dotenv";
 config({ path: ".env.local" });
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { AgentBrowser, BlockedError } from "../lib/ingest/agent/browser";
@@ -165,7 +166,20 @@ interface Plan {
 
 async function applyStage(sb: SB, dir: string) {
   const ids = readdirSync(dir).filter((d) => existsSync(join(dir, d, "plan.json")));
-  const st = { plans: ids.length, applied: 0, skippedRejected: 0, already: 0, unreviewed: 0, photos: 0, googleDropped: 0 };
+  const st = { plans: ids.length, applied: 0, skippedRejected: 0, already: 0, unreviewed: 0, photos: 0, googleDropped: 0, crossDup: 0 };
+  // 같은 사진(바이트가 같음)이 다른 시설 후보에도 있으면 어느 곳 사진인지 알 수 없다 —
+  // 구글이 이웃한 두 곳에 같은 사진을 붙여 두는 일이 있다. 그런 사진은 어느 쪽에도 넣지 않는다.
+  const owners = new Map<string, Set<string>>();
+  const hashOf = (b: Buffer) => createHash("sha1").update(b).digest("hex");
+  for (const id of ids) {
+    const plan = JSON.parse(readFileSync(join(dir, id, "plan.json"), "utf8")) as Plan;
+    for (const p of plan.photos) {
+      const fp = join(dir, id, p.file);
+      if (!existsSync(fp)) continue;
+      const h = hashOf(readFileSync(fp));
+      owners.set(h, (owners.get(h) ?? new Set()).add(id));
+    }
+  }
   for (const id of ids) {
     const f = join(dir, id, "plan.json");
     const plan = JSON.parse(readFileSync(f, "utf8")) as Plan;
@@ -185,7 +199,16 @@ async function applyStage(sb: SB, dir: string) {
       await dropGoogle(sb, plan.id, plan.googleIds);
       st.googleDropped++;
     } else {
-      const ok = plan.photos.filter((p) => !p.reject);
+      const ok = plan.photos.filter((p) => {
+        if (p.reject) return false;
+        const shared = owners.get(hashOf(readFileSync(join(dir, id, p.file))));
+        if (shared && shared.size > 1) {
+          st.crossDup++;
+          console.log(`다른 시설과 같은 사진이라 뺌 ${plan.name} · ${p.file} · ${[...shared].filter((x) => x !== id).join(",")}`);
+          return false;
+        }
+        return true;
+      });
       if (!ok.length) {
         st.skippedRejected++;
         continue;
