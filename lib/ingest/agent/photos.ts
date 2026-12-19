@@ -4,8 +4,9 @@
  *  1) 후보 수집(collectPhotoCandidates): 실제 Chrome 으로 페이지를 열어 <img> 를 모은다.
  *     - 블로그 후기: 공식 검색 API → 관련성 필터 → m.blog 본문의 사진(se-image-resource)만.
  *       스티커·지도·프로필 이미지는 제외. 원본은 ?type=w966 으로 받는다.
- *       본문에 그 시설의 지역명(시군구, 없으면 시도)이 없으면 글을 통째로 버린다 —
- *       같은 상호의 다른 동네 가게(부영탕 울주 ↔ 부영탕 거제) 사진이 섞이지 않게.
+ *       글이 정말 이 시설 후기인지 본문까지 열어 가린다(postIsAbout) — 검수에서 실제로 걸린 유형:
+ *       같은 상호의 다른 동네 가게, 상호가 지명·브랜드 일부로만 걸린 글('선주원남동', '라마르조코 코리아'),
+ *       "도남탕이 문 닫아 신일탕에 갔다" 같은 지나가는 언급, 여러 곳을 묶은 정리 글.
  *     - 네이버 플레이스 사진 탭: 방문자·블로그 사진(blogfiles / pup-review-phinf).
  *  2) 다운로드·1차 거름(downloadCandidates): 작거나 GIF 이거나 같은 사진(경로 동일)이면 버린다.
  *  3) 선별(judgePhotos): 번호 붙인 모음 이미지(contact sheet)를 claude -p 가 **직접 보고**
@@ -86,6 +87,38 @@ export function regionTokens(sido: string | null | undefined, sigungu: string | 
   return [sido, ...(SIDO_ALIASES[sido] ?? [])];
 }
 
+/** 상호 대조용 키 — 괄호 병기·법인 표기·공백 제거. "(주)화성식염온천" → "화성식염온천" */
+function nameKey(name: string): string {
+  return cleanNameForQuery(name.replace(/\(주\)|㈜/g, ""))
+    .replace(/주식회사|유한회사/g, "")
+    .replace(/\s+/g, "")
+    .toLowerCase();
+}
+
+/** 여러 곳을 묶은 정리 글 — 사진이 어느 가게 건지 섞인다. */
+const LIST_POST = /\d+\s*(곳|군데)|총정리|모음|리스트|베스트|best|top\s*\d/i;
+
+/**
+ * 블로그 글이 이 시설 이야기인지.
+ *  - 정리 글(제목) 아님
+ *  - 본문에 지역명(regionTokens)
+ *  - 상호(공백 무시)가 제목에 있거나, 본문에 3번 이상 — 한두 번 지나가는 언급은 안 친다
+ */
+export function postIsAbout(
+  s: { name: string; sido?: string | null; sigungu: string | null },
+  title: string,
+  body: string,
+): { ok: boolean; why?: string } {
+  if (LIST_POST.test(title)) return { ok: false, why: "정리 글" };
+  const region = regionTokens(s.sido, s.sigungu);
+  if (region.length && !region.some((r) => body.includes(r))) return { ok: false, why: "지역 불일치" };
+  const key = nameKey(s.name);
+  if (!key) return { ok: false, why: "상호 없음" };
+  if (title.replace(/\s+/g, "").toLowerCase().includes(key)) return { ok: true };
+  const mentions = body.replace(/\s+/g, "").toLowerCase().split(key).length - 1;
+  return mentions >= 3 ? { ok: true } : { ok: false, why: `상호 언급 ${mentions}회` };
+}
+
 export function storageKey(c: PhotoCandidate): string {
   return `agent-${createHash("sha1").update(photoKey(c.url)).digest("hex").slice(0, 12)}`;
 }
@@ -120,8 +153,7 @@ export async function collectPhotoCandidates(
         scrolls: 6,
         onText: (t) => (body = t),
       });
-      const region = regionTokens(s.sido, s.sigungu);
-      if (region.length && !region.some((t) => body.includes(t))) continue; // 다른 동네 같은 상호
+      if (!postIsAbout(s, p.title, body).ok) continue;
       let n = 0;
       for (const i of imgs) {
         if (!/(mblogthumb-phinf|postfiles)\.pstatic\.net|blogfiles\.naver\.net/.test(i.src)) continue;

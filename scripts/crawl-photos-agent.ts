@@ -9,7 +9,8 @@
  * 검수 후 반영(권장): 고르기와 쓰기를 나눈다.
  *   pnpm crawl:photos -- --stage .crawl-photos-stage --limit 100   # 고른 결과만 폴더에(<id>/plan.json + 사진)
  *     → 사람/에이전트가 사진·원문을 보고 plan.json 에 "reject": true (시설 전체) 또는
- *       photos[i].reject = true (사진 한 장) 를 적는다
+ *       photos[i].reject = true (사진 한 장) 를 적고, 본 계획엔 "reviewed": "<누가 날짜>" 를 단다
+ *       (reviewed 없는 계획은 --apply 가 건너뜀)
  *   pnpm crawl:photos -- --apply .crawl-photos-stage                # 거절 안 된 것만 그대로 DB 에(applied 표시)
  *
  * 대상: 영업 중 + 대표 사진(thumbnail_url) 없음. 업체 사진이 있는 곳은 건드리지 않는다.
@@ -156,17 +157,23 @@ interface Plan {
   googleUrls: string[];
   reject?: boolean;
   note?: string;
+  /** 검수한 사람/에이전트·날짜. 이게 없으면 --apply 가 반영하지 않는다(안 본 결과가 들어가지 않게). */
+  reviewed?: string;
   applied?: string;
 }
 
 async function applyStage(sb: SB, dir: string) {
   const ids = readdirSync(dir).filter((d) => existsSync(join(dir, d, "plan.json")));
-  const st = { plans: ids.length, applied: 0, skippedRejected: 0, already: 0, photos: 0, googleDropped: 0 };
+  const st = { plans: ids.length, applied: 0, skippedRejected: 0, already: 0, unreviewed: 0, photos: 0, googleDropped: 0 };
   for (const id of ids) {
     const f = join(dir, id, "plan.json");
     const plan = JSON.parse(readFileSync(f, "utf8")) as Plan;
     if (plan.applied) {
       st.already++;
+      continue;
+    }
+    if (!plan.reviewed) {
+      st.unreviewed++;
       continue;
     }
     if (plan.reject) {
