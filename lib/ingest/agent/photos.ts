@@ -189,10 +189,15 @@ export async function collectPhotoCandidates(
         onText: (t) => (body = t),
       });
       if (!postIsAbout(s, p.title, body).ok) continue;
-      let n = 0;
-      for (const i of imgs) {
-        if (!/(mblogthumb-phinf|postfiles)\.pstatic\.net|blogfiles\.naver\.net/.test(i.src)) continue;
-        if (/\.gif(\?|$)/i.test(i.src)) continue;
+      // 후기 글은 보통 외관·카운터·락커로 시작하고 탕 안 사진은 뒤쪽에 있다 —
+      // 앞에서부터 자르지 않고 글 전체에서 고르게 뽑는다
+      const usable = imgs.filter(
+        (i) => /(mblogthumb-phinf|postfiles)\.pstatic\.net|blogfiles\.naver\.net/.test(i.src) && !/\.gif(\?|$)/i.test(i.src),
+      );
+      const per = opts.perPost ?? 8;
+      const picks =
+        usable.length <= per ? usable : Array.from({ length: per }, (_, k) => usable[Math.floor((k * usable.length) / per)]);
+      for (const i of picks) {
         push({
           url: i.src.replace(/\?type=.*$/, "") + "?type=w966",
           origin: "blog",
@@ -201,7 +206,6 @@ export async function collectPhotoCandidates(
           postedAt: p.postedAt,
           referer: "https://m.blog.naver.com/",
         });
-        if (++n >= (opts.perPost ?? 8)) break;
       }
     } catch (e) {
       if ((e as Error).name === "BlockedError") throw e;
@@ -397,7 +401,7 @@ export function pickPhotos(judgements: PhotoJudgement[], thumb: number | null, m
   // dup_of: 같은 공간을 비슷하게 찍은 사진 — 원본(앞 번호)이 쓰일 때는 빼고 원본만 쓴다
   const goodN = new Set(good.map((j) => j.n));
   const ok = good.filter((j) => !(j.dup_of && goodN.has(j.dup_of)));
-  const rank: Record<string, number> = { bath: 3, sauna: 3, jjimjil: 3, exterior: 2, lounge: 1 };
+  const rank: Record<string, number> = { bath: 4, sauna: 4, jjimjil: 3, exterior: 2, lounge: 1 };
   const sorted = [...ok].sort((a, b) => rank[b.kind] - rank[a.kind] || b.quality - a.quality);
   const picked: PhotoJudgement[] = [];
   const exterior = sorted.filter((j) => j.kind === "exterior");
@@ -407,8 +411,9 @@ export function pickPhotos(judgements: PhotoJudgement[], thumb: number | null, m
     picked.push(j);
   }
   if (!picked.some((p) => p.kind === "exterior") && exterior[0] && picked.length >= max) picked[max - 1] = exterior[0];
-  // Claude 가 고른 썸네일을 맨 앞으로(쓸 수 있는 사진일 때만)
-  const t = ok.find((j) => j.n === thumb);
+  // 썸네일은 탕·사우나 안 사진이 우선 — 있으면 그중 가장 좋은 것을, 없을 때만 Claude 가 고른 것을 맨 앞에
+  const inside = picked.find((p) => p.kind === "bath" || p.kind === "sauna");
+  const t = inside ?? ok.find((j) => j.n === thumb);
   if (t) return [t, ...picked.filter((p) => p.n !== t.n)].slice(0, max);
   return picked;
 }
