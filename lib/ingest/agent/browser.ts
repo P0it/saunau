@@ -102,6 +102,8 @@ export class AgentBrowser {
       mobile?: boolean;
       /** 도착한 주소에 이 경로가 없으면(다른 탭으로 넘어감) 빈 배열 — 엉뚱한 영역의 사진을 줍지 않게. */
       requirePath?: string;
+      /** 같은 페이지의 본문 글(selector 영역, 없으면 body)을 받는다 — 페이지를 두 번 열지 않으려고. */
+      onText?: (text: string) => void;
     } = {},
   ): Promise<PageImage[]> {
     const ctx = opts.mobile ? this.mobile : this.ctx;
@@ -119,6 +121,14 @@ export class AgentBrowser {
       for (let i = 0; i < (opts.scrolls ?? 4); i++) {
         await page.mouse.wheel(0, 2500);
         await page.waitForTimeout(700);
+      }
+      if (opts.onText) {
+        opts.onText(
+          await page.evaluate((sel) => {
+            const root = (sel && document.querySelector(sel.split(" ")[0])) || document.body;
+            return (root as HTMLElement).innerText;
+          }, opts.selector ?? null),
+        );
       }
       return await page.evaluate((sel) => {
         return [...document.querySelectorAll<HTMLImageElement>(sel ?? "img")].map((i) => ({

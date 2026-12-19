@@ -6,13 +6,19 @@
  *   pnpm crawl:photos -- --limit 200 --concurrency 3 # 실제 수집(사진 없는 곳, 찜 많은 순)
  *   pnpm crawl:photos -- --ids <uuid,uuid>
  *
+ * 검수 후 반영(권장): 고르기와 쓰기를 나눈다.
+ *   pnpm crawl:photos -- --stage .crawl-photos-stage --limit 100   # 고른 결과만 폴더에(<id>/plan.json + 사진)
+ *     → 사람/에이전트가 사진·원문을 보고 plan.json 에 "reject": true (시설 전체) 또는
+ *       photos[i].reject = true (사진 한 장) 를 적는다
+ *   pnpm crawl:photos -- --apply .crawl-photos-stage                # 거절 안 된 것만 그대로 DB 에(applied 표시)
+ *
  * 대상: 영업 중 + 대표 사진(thumbnail_url) 없음. 업체 사진이 있는 곳은 건드리지 않는다.
  * 이어하기: 처리한 시설은 .crawl-photos-done.txt 에 남겨 다음 실행에서 건너뛴다(--fresh 로 무시).
  * 안전장치: 차단 연속 3곳이면 중단. 사람이 찍힌 사진은 판정·재확인 두 번 거른다.
  */
 import { config } from "dotenv";
 config({ path: ".env.local" });
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { AgentBrowser, BlockedError } from "../lib/ingest/agent/browser";
@@ -37,6 +43,7 @@ const arg = (n: string) => {
 };
 const flag = (n: string) => process.argv.includes(`--${n}`);
 const dry = flag("dry");
+const STAGE = arg("stage");
 const OUT = arg("out") ?? ".crawl-photos-dry";
 const DONE = ".crawl-photos-done.txt";
 /** 크롤로 들어온 사진 — 새 세트로 갈아끼울 대상. 운영자·업주·사용자 사진은 그대로 둔다. */
@@ -63,7 +70,28 @@ async function dropGoogle(sb: SB, saunaId: string, ids: string[]) {
  * 기존에 업체 사진(naver_crawl)이 있었는데 새 세트가 그보다 빈약하면(min(기존,3) 미만) 교체하지 않는다.
  * 반환: 저장한 장수(0 = 교체 안 함).
  */
-async function store(sb: SB, saunaId: string, final: DownloadedPhoto[], tags: PhotoTag[]): Promise<number> {
+/** 저장할 사진 한 장 — 크롭까지 끝난 바이트. 스테이징 폴더에서 다시 읽어도 같은 모양. */
+interface ReadyPhoto {
+  key: string; // storageKey
+  bytes: Buffer; // cropForGallery 결과
+  origin: DownloadedPhoto["origin"];
+  sourceUrl: string; // 원문 글(없으면 이미지 URL)
+  tag: PhotoTag;
+}
+
+async function ready(final: DownloadedPhoto[], tags: PhotoTag[]): Promise<ReadyPhoto[]> {
+  return Promise.all(
+    final.map(async (p, i) => ({
+      key: storageKey(p),
+      bytes: await cropForGallery(p.bytes),
+      origin: p.origin,
+      sourceUrl: p.postUrl ?? p.url,
+      tag: tags[i],
+    })),
+  );
+}
+
+async function store(sb: SB, saunaId: string, final: ReadyPhoto[]): Promise<number> {
   if (!final.length) return 0;
   const { data: existing, error } = await sb
     .from("sauna_photos")
@@ -78,7 +106,7 @@ async function store(sb: SB, saunaId: string, final: DownloadedPhoto[], tags: Ph
 
   const rows = [];
   for (const [i, p] of final.entries()) {
-    const s = await uploadBytesToStorage(sb, saunaId, storageKey(p), await cropForGallery(p.bytes), p.postUrl ?? p.url, "gallery");
+    const s = await uploadBytesToStorage(sb, saunaId, p.key, p.bytes, p.sourceUrl, "gallery");
     if (!s) continue;
     rows.push({
       sauna_id: saunaId,
@@ -89,7 +117,7 @@ async function store(sb: SB, saunaId: string, final: DownloadedPhoto[], tags: Ph
       width: s.width,
       height: s.height,
       sort_order: i,
-      tag: tags[i],
+      tag: p.tag,
       is_active: true,
     });
   }
@@ -114,9 +142,65 @@ async function store(sb: SB, saunaId: string, final: DownloadedPhoto[], tags: Ph
   return rows.length;
 }
 
+/** --stage 가 남기는 시설별 계획. 검수자가 reject 를 적는다. */
+interface Plan {
+  id: string;
+  name: string;
+  sido: string | null;
+  sigungu: string | null;
+  naverPlaceUrl: string | null;
+  /** store = 새 세트로 교체, dropGoogle = 쓸 사진 없음 + 구글 사진도 탈락 → 구글 사진 내림 */
+  action: "store" | "dropGoogle";
+  photos: { file: string; key: string; origin: ReadyPhoto["origin"]; sourceUrl: string; imageUrl: string; tag: PhotoTag; reject?: boolean }[];
+  googleIds: string[];
+  googleUrls: string[];
+  reject?: boolean;
+  note?: string;
+  applied?: string;
+}
+
+async function applyStage(sb: SB, dir: string) {
+  const ids = readdirSync(dir).filter((d) => existsSync(join(dir, d, "plan.json")));
+  const st = { plans: ids.length, applied: 0, skippedRejected: 0, already: 0, photos: 0, googleDropped: 0 };
+  for (const id of ids) {
+    const f = join(dir, id, "plan.json");
+    const plan = JSON.parse(readFileSync(f, "utf8")) as Plan;
+    if (plan.applied) {
+      st.already++;
+      continue;
+    }
+    if (plan.reject) {
+      st.skippedRejected++;
+      continue;
+    }
+    if (plan.action === "dropGoogle") {
+      await dropGoogle(sb, plan.id, plan.googleIds);
+      st.googleDropped++;
+    } else {
+      const ok = plan.photos.filter((p) => !p.reject);
+      if (!ok.length) {
+        st.skippedRejected++;
+        continue;
+      }
+      const n = await store(
+        sb,
+        plan.id,
+        ok.map((p) => ({ key: p.key, bytes: readFileSync(join(dir, id, p.file)), origin: p.origin, sourceUrl: p.sourceUrl, tag: p.tag })),
+      );
+      st.photos += n;
+    }
+    plan.applied = new Date().toISOString();
+    writeFileSync(f, JSON.stringify(plan, null, 2));
+    st.applied++;
+    console.log(`반영 ${plan.name} · ${plan.action}`);
+  }
+  console.log("합계", JSON.stringify(st));
+}
+
 interface Row {
   id: string;
   name: string;
+  sido: string | null;
   sigungu: string | null;
   naver_place_id: string | null;
 }
@@ -125,20 +209,21 @@ async function main() {
   const sb = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
     auth: { persistSession: false },
   });
+  if (arg("apply")) return applyStage(sb, arg("apply")!);
   const creds = getNaverCreds();
   const done = new Set(existsSync(DONE) && !flag("fresh") && !dry ? readFileSync(DONE, "utf8").split("\n") : []);
 
   const limit = flag("all") ? Infinity : Number(arg("limit") ?? 5);
   let rows: (Row & { thumbnail_source: string | null })[] = [];
   if (arg("ids")) {
-    const { data, error } = await sb.from("saunas").select("id, name, sigungu, naver_place_id, thumbnail_source").in("id", arg("ids")!.split(","));
+    const { data, error } = await sb.from("saunas").select("id, name, sido, sigungu, naver_place_id, thumbnail_source").in("id", arg("ids")!.split(","));
     if (error) throw error;
     rows = data as typeof rows;
   } else {
     for (let from = 0; ; from += 1000) {
       const { data, error } = await sb
         .from("saunas")
-        .select("id, name, sigungu, naver_place_id, thumbnail_source")
+        .select("id, name, sido, sigungu, naver_place_id, thumbnail_source")
         .is("closed_date", null)
         .order("favorite_count", { ascending: false, nullsFirst: false })
         .order("rating_count", { ascending: false, nullsFirst: false })
@@ -153,8 +238,9 @@ async function main() {
     rows = rows.map((r, i) => ({ r, i })).sort((a, b) => pri(a.r.thumbnail_source) - pri(b.r.thumbnail_source) || a.i - b.i).map((x) => x.r);
   }
   const targets = (arg("ids") ? rows : rows.filter((r) => !done.has(r.id))).slice(0, limit);
-  console.log(`대상 ${targets.length}곳 · 모델 ${PHOTO_MODEL}${dry ? " · DRY → " + OUT : ""}`);
+  console.log(`대상 ${targets.length}곳 · 모델 ${PHOTO_MODEL}${dry ? " · DRY → " + OUT : ""}${STAGE ? " · STAGE → " + STAGE : ""}`);
   if (dry) mkdirSync(OUT, { recursive: true });
+  if (STAGE) mkdirSync(STAGE, { recursive: true });
 
   const browser = new AgentBrowser();
   await browser.open();
@@ -200,12 +286,41 @@ async function main() {
         writeFileSync(join(dir, "sheet.jpg"), sheet);
         writeFileSync(join(dir, "judgements.json"), JSON.stringify({ judgements, picked, reject: [...reject] }, null, 2));
         for (const [i, p] of final.entries()) writeFileSync(join(dir, `final-${i + 1}.jpg`), await cropForGallery(p.bytes));
+      } else if (STAGE) {
+        const dropG = !final.length && judgements.length > 0 && google.length > 0;
+        if (final.length || dropG) {
+          const dir = join(STAGE, r.id);
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(join(dir, "sheet.jpg"), sheet);
+          const rp = await ready(final, finalTags);
+          rp.forEach((p, i) => writeFileSync(join(dir, `final-${i + 1}.jpg`), p.bytes));
+          const plan: Plan = {
+            id: r.id,
+            name: r.name,
+            sido: r.sido,
+            sigungu: r.sigungu,
+            naverPlaceUrl: r.naver_place_id ? `https://m.place.naver.com/place/${r.naver_place_id}/home` : null,
+            action: final.length ? "store" : "dropGoogle",
+            photos: rp.map((p, i) => ({
+              file: `final-${i + 1}.jpg`,
+              key: p.key,
+              origin: p.origin,
+              sourceUrl: p.sourceUrl,
+              imageUrl: final[i].url,
+              tag: p.tag,
+            })),
+            googleIds: google.map((x) => x.id),
+            googleUrls: google.map((x) => x.url),
+          };
+          writeFileSync(join(dir, "plan.json"), JSON.stringify(plan, null, 2));
+          line += ` · STAGE ${plan.action}`;
+        }
       } else if (!final.length && judgements.length && google.length) {
         // 새로 쓸 사진이 하나도 없고 구글 사진도 심사에서 떨어졌다 → 구글 사진 내림(엉뚱한 사진보다 없는 게 낫다)
         await dropGoogle(sb, r.id, google.map((x) => x.id));
         stats.googleDropped++;
       } else {
-        saved = await store(sb, r.id, final, finalTags);
+        saved = await store(sb, r.id, await ready(final, finalTags));
         stats.saved += saved;
         if (saved) stats.thumbs++;
         else if (final.length) stats.kept++;

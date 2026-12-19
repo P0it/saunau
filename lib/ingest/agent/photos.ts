@@ -4,6 +4,8 @@
  *  1) 후보 수집(collectPhotoCandidates): 실제 Chrome 으로 페이지를 열어 <img> 를 모은다.
  *     - 블로그 후기: 공식 검색 API → 관련성 필터 → m.blog 본문의 사진(se-image-resource)만.
  *       스티커·지도·프로필 이미지는 제외. 원본은 ?type=w966 으로 받는다.
+ *       본문에 그 시설의 지역명(시군구, 없으면 시도)이 없으면 글을 통째로 버린다 —
+ *       같은 상호의 다른 동네 가게(부영탕 울주 ↔ 부영탕 거제) 사진이 섞이지 않게.
  *     - 네이버 플레이스 사진 탭: 방문자·블로그 사진(blogfiles / pup-review-phinf).
  *  2) 다운로드·1차 거름(downloadCandidates): 작거나 GIF 이거나 같은 사진(경로 동일)이면 버린다.
  *  3) 선별(judgePhotos): 번호 붙인 모음 이미지(contact sheet)를 claude -p 가 **직접 보고**
@@ -50,13 +52,47 @@ function photoKey(url: string): string {
   }
 }
 
+/** 시도 → 글에서 흔히 쓰는 짧은 이름들. */
+const SIDO_ALIASES: Record<string, string[]> = {
+  강원특별자치도: ["강원"],
+  경기도: ["경기"],
+  경상남도: ["경남"],
+  경상북도: ["경북"],
+  대구광역시: ["대구"],
+  대전광역시: ["대전"],
+  부산광역시: ["부산"],
+  서울특별시: ["서울"],
+  세종특별자치시: ["세종"],
+  울산광역시: ["울산"],
+  인천광역시: ["인천"],
+  전남광주통합특별시: ["전남", "광주", "전라남도"],
+  전북특별자치도: ["전북", "전라북도"],
+  제주특별자치도: ["제주"],
+  충청남도: ["충남"],
+  충청북도: ["충북"],
+};
+
+/**
+ * 블로그 본문이 이 시설 동네 이야기인지 가를 지역 단어들.
+ * 시군구("창원시 마산회원구" → 창원·마산회원)가 쓸 만하면 그것만, 아니면("남구"처럼 한 글자) 시도로.
+ */
+export function regionTokens(sido: string | null | undefined, sigungu: string | null | undefined): string[] {
+  const local = (sigungu ?? "")
+    .split(/\s+/)
+    .map((t) => t.replace(/(시|군|구)$/, ""))
+    .filter((t) => t.length >= 2);
+  if (local.length) return [...new Set([...local, ...(sigungu ?? "").split(/\s+/).filter((t) => t.length >= 2)])];
+  if (!sido) return [];
+  return [sido, ...(SIDO_ALIASES[sido] ?? [])];
+}
+
 export function storageKey(c: PhotoCandidate): string {
   return `agent-${createHash("sha1").update(photoKey(c.url)).digest("hex").slice(0, 12)}`;
 }
 
 export async function collectPhotoCandidates(
   browser: AgentBrowser,
-  s: { name: string; sigungu: string | null; naver_place_id: string | null },
+  s: { name: string; sido?: string | null; sigungu: string | null; naver_place_id: string | null },
   creds: NaverCreds,
   opts: { maxPosts?: number; perPost?: number; max?: number } = {},
 ): Promise<PhotoCandidate[]> {
@@ -78,7 +114,14 @@ export async function collectPhotoCandidates(
   for (const p of posts) {
     try {
       const m = p.blogUrl.replace("://blog.naver.com", "://m.blog.naver.com");
-      const imgs = await browser.images(m, { selector: ".se-main-container img.se-image-resource", scrolls: 6 });
+      let body = "";
+      const imgs = await browser.images(m, {
+        selector: ".se-main-container img.se-image-resource",
+        scrolls: 6,
+        onText: (t) => (body = t),
+      });
+      const region = regionTokens(s.sido, s.sigungu);
+      if (region.length && !region.some((t) => body.includes(t))) continue; // 다른 동네 같은 상호
       let n = 0;
       for (const i of imgs) {
         if (!/(mblogthumb-phinf|postfiles)\.pstatic\.net|blogfiles\.naver\.net/.test(i.src)) continue;
