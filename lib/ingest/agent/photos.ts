@@ -95,6 +95,15 @@ function nameKey(name: string): string {
     .toLowerCase();
 }
 
+/**
+ * 지명이 낱말로 나오는지. 줄인 지명(동작·구미)은 일반 낱말 속에도 들어 있어서
+ * ("잘 동작했습니다", "선주원남동") 앞은 한글이 아니고, 뒤는 한글이 아니거나 행정 접미사일 때만 친다.
+ */
+function mentionsPlace(text: string, place: string): boolean {
+  const esc = place.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^가-힣])${esc}([^가-힣]|시|군|구|읍|면|동|역|$)`).test(text);
+}
+
 /** 여러 곳을 묶은 정리 글 — 사진이 어느 가게 건지 섞인다. */
 const LIST_POST = /\d+\s*(곳|군데)|총정리|모음|리스트|베스트|best|top\s*\d/i;
 
@@ -111,7 +120,7 @@ export function postIsAbout(
 ): { ok: boolean; why?: string } {
   if (LIST_POST.test(title)) return { ok: false, why: "정리 글" };
   const region = regionTokens(s.sido, s.sigungu);
-  if (region.length && !region.some((r) => body.includes(r))) return { ok: false, why: "지역 불일치" };
+  if (region.length && !region.some((r) => mentionsPlace(body, r))) return { ok: false, why: "지역 불일치" };
   const key = nameKey(s.name);
   if (!key) return { ok: false, why: "상호 없음" };
   if (title.replace(/\s+/g, "").toLowerCase().includes(key)) return { ok: true };
