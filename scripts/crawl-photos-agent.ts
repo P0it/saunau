@@ -25,6 +25,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { AgentBrowser, BlockedError } from "../lib/ingest/agent/browser";
 import {
   PHOTO_MODEL,
+  USABLE_KINDS,
   collectPhotoCandidates,
   cropForGallery,
   downloadCandidates,
@@ -286,6 +287,11 @@ async function main() {
       const kinds: Record<string, number> = {};
       judgements.forEach((j) => (kinds[j.kind] = (kinds[j.kind] ?? 0) + 1));
       line += ` ${JSON.stringify(kinds)}`;
+      // 구글 사진은 전부가 쓸모없는 종류(음식·사람·무관 등)로 판정될 때만 내린다 —
+      // 외관·탕처럼 쓸 만한 종류가 하나라도 있으면 품질·재확인에서 빠졌어도 그대로 둔다
+      const googleUsable = judgements.some(
+        (j) => photos[j.n - 1]?.origin === "google" && (USABLE_KINDS as readonly string[]).includes(j.kind),
+      );
 
       if (dry) {
         const dir = join(OUT, `${r.name.replace(/[\\/:*?"<>|]/g, "_")}`);
@@ -294,7 +300,7 @@ async function main() {
         writeFileSync(join(dir, "judgements.json"), JSON.stringify({ judgements, picked, reject: [...reject] }, null, 2));
         for (const [i, p] of final.entries()) writeFileSync(join(dir, `final-${i + 1}.jpg`), await cropForGallery(p.bytes));
       } else if (STAGE) {
-        const dropG = !final.length && judgements.length > 0 && google.length > 0;
+        const dropG = !final.length && judgements.length > 0 && google.length > 0 && !googleUsable;
         if (final.length || dropG) {
           const dir = join(STAGE, r.id);
           mkdirSync(dir, { recursive: true });
@@ -322,7 +328,7 @@ async function main() {
           writeFileSync(join(dir, "plan.json"), JSON.stringify(plan, null, 2));
           line += ` · STAGE ${plan.action}`;
         }
-      } else if (!final.length && judgements.length && google.length) {
+      } else if (!final.length && judgements.length && google.length && !googleUsable) {
         // 새로 쓸 사진이 하나도 없고 구글 사진도 심사에서 떨어졌다 → 구글 사진 내림(엉뚱한 사진보다 없는 게 낫다)
         await dropGoogle(sb, r.id, google.map((x) => x.id));
         stats.googleDropped++;
