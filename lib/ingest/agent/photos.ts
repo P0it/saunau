@@ -105,7 +105,9 @@ function mentionsPlace(text: string, place: string): boolean {
 }
 
 /** 여러 곳을 묶은 정리·비교 글 — 사진이 어느 가게 건지 섞인다. 이런 정보성 글엔 AI 삽화도 잦다. */
-const LIST_POST = /\d+\s*(곳|군데)|총정리|모음|리스트|베스트|best|top\s*\d|비교|고르는\s*(방법|법)/i;
+const MULTI_POST = /\d+\s*(곳|군데)|베스트|best|top\s*\d|비교|고르는\s*(방법|법)/i;
+/** '총정리·모음' 은 한 곳 후기 제목에도 쓰여서("○○ 주차장 총정리") 상호가 제목에 없을 때만 정리 글로 본다. */
+const SUMMARY_POST = /총정리|모음|리스트/;
 
 /**
  * 블로그 글이 이 시설 이야기인지.
@@ -119,12 +121,14 @@ export function postIsAbout(
   title: string,
   body: string,
 ): { ok: boolean; why?: string } {
-  if (LIST_POST.test(title)) return { ok: false, why: "정리 글" };
   const region = regionTokens(s.sido, s.sigungu);
   if (region.length && !region.some((r) => mentionsPlace(body, r))) return { ok: false, why: "지역 불일치" };
   const key = nameKey(s.name);
   if (!key) return { ok: false, why: "상호 없음" };
-  if (title.replace(/\s+/g, "").toLowerCase().includes(key)) return { ok: true };
+  const inTitle = title.replace(/\s+/g, "").toLowerCase().includes(key);
+  if (MULTI_POST.test(title)) return { ok: false, why: "여러 곳 비교·정리 글" };
+  if (SUMMARY_POST.test(title) && !inTitle) return { ok: false, why: "정리 글" };
+  if (inTitle) return { ok: true };
   // 제목이 시설을 가리키는데 우리 상호가 아니면 다른 시설 글("덕산 세심천 온천호텔" 글 속 덕원장 언급)
   if (/탕|사우나|온천|찜질|스파|호텔|리조트|한증막/.test(title)) return { ok: false, why: "제목이 다른 시설" };
   const mentions = body.replace(/\s+/g, "").toLowerCase().split(key).length - 1;
