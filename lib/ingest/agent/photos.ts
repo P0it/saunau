@@ -293,6 +293,8 @@ export interface PhotoJudgement {
   n: number; // 1-based
   kind: PhotoKind;
   quality: number; // 1~5
+  /** 앞 번호 사진과 같은 공간·비슷한 각도면 그 번호 */
+  dup_of?: number;
 }
 
 async function askClaude(sheet: Buffer, prompt: string): Promise<string> {
@@ -349,12 +351,15 @@ kind:
 - screenshot: 지도·앱 화면 캡처·로고 그래픽
 - other: 그 밖(풍경·다른 장소·무관한 사진). AI 로 만든 그림·3D 렌더·스톡 사진처럼 실제 이 시설을
   찍은 게 아닌 것도 other(지나치게 매끈하고 극적인 조명·눈 덮인 산 같은 연출 배경이 흔한 신호)
-quality: 선명도·밝기·구도. 흐리거나 어둡거나 기울면 낮게.
+quality: 선명도·밝기·구도와 정보량. 흐리거나 어둡거나 기울면 낮게.
+  이 시설이 어떤 곳인지 알려 주지 못하는 사진(계단·복도 끝·빈 벽·천장·문짝만·수건 더미·안마의자·
+  발마사지기·소품·화분·판매 선반·객실 침대)은 2 이하.
+dup_of: 앞 번호 사진과 같은 공간을 비슷한 각도로 찍었으면 그 앞 번호(아니면 생략).
 사람이 보이면 다른 무엇이 찍혀 있어도 반드시 people, 편집 장식이 있으면 반드시 decorated 다.
 thumb: 목록 화면 썸네일로 가장 알맞은 번호 하나(people·decorated·food·text·screenshot·other 제외).
 작게 보여도 무슨 곳인지 한눈에 읽히고 밝고 선명한 것. 없으면 null.
 
-JSON만 출력: {"photos":[{"n":1,"kind":"exterior","quality":4}, ...],"thumb":1}`;
+JSON만 출력: {"photos":[{"n":1,"kind":"exterior","quality":4},{"n":2,"kind":"bath","quality":4,"dup_of":1}, ...],"thumb":1}`;
   const raw = await askClaude(sheet, prompt);
   const parsed = parseJson<{ photos: PhotoJudgement[]; thumb?: number | null }>(raw);
   const judgements = (parsed?.photos ?? []).filter(
@@ -369,7 +374,10 @@ JSON만 출력: {"photos":[{"n":1,"kind":"exterior","quality":4}, ...],"thumb":1
  * 대표(첫 장)는 탕·사우나 > 외관 > 내부 순으로 품질 3 이상.
  */
 export function pickPhotos(judgements: PhotoJudgement[], thumb: number | null, max = 8): PhotoJudgement[] {
-  const ok = judgements.filter((j) => USABLE.includes(j.kind) && j.quality >= 3);
+  const good = judgements.filter((j) => USABLE.includes(j.kind) && j.quality >= 3);
+  // dup_of: 같은 공간을 비슷하게 찍은 사진 — 원본(앞 번호)이 쓰일 때는 빼고 원본만 쓴다
+  const goodN = new Set(good.map((j) => j.n));
+  const ok = good.filter((j) => !(j.dup_of && goodN.has(j.dup_of)));
   const rank: Record<string, number> = { bath: 3, sauna: 3, jjimjil: 3, exterior: 2, lounge: 1 };
   const sorted = [...ok].sort((a, b) => rank[b.kind] - rank[a.kind] || b.quality - a.quality);
   const picked: PhotoJudgement[] = [];
