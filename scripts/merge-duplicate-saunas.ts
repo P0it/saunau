@@ -4,6 +4,7 @@
  *   pnpm merge:dupes                    # 드라이런(기본) — 계획만 출력
  *   pnpm merge:dupes -- --limit 20 --apply
  *   pnpm merge:dupes -- --apply
+ *   pnpm merge:dupes -- --pairs <keepId>:<dropId>,…   # 지정한 쌍만(드라이런, --apply 로 반영)
  *
  * 왜 필요한가:
  *   전남·광주 행정통합으로 같은 매장이 `전남광주통합특별시` 와 구 시도명(`전라남도`·
@@ -191,8 +192,19 @@ async function main() {
   }
 
   // 통합시도 ↔ 구시도 쌍만 대상. 그 외 동명 그룹은 건드리지 않는다.
+  // --pairs keep:drop,keep:drop 를 주면 자동 탐지 대신 그 쌍만 병합한다(id 앞부분만 줘도 됨) —
+  // 같은 플레이스가 이름·구 표기만 달리 두 번 들어온 경우(인천 행정개편 등)용.
   const pairs: Array<{ keep: Row; drop: Row }> = [];
-  for (const g of groups.values()) {
+  const byPrefix = (pre: string) => {
+    const hit = rows.filter((r) => r.id.startsWith(pre));
+    if (hit.length !== 1) throw new Error(`id ${pre} → ${hit.length}건`);
+    return hit[0];
+  };
+  for (const pr of arg("pairs")?.split(",").filter(Boolean) ?? []) {
+    const [k, d] = pr.split(":");
+    pairs.push({ keep: byPrefix(k), drop: byPrefix(d) });
+  }
+  if (!arg("pairs")) for (const g of groups.values()) {
     if (g.length < 2) continue;
     const keep = g.find((r) => r.sido === MERGED_SIDO);
     const drops = g.filter((r) => OLD_SIDO_RE.test(String(r.sido ?? "")));
