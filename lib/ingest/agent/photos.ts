@@ -281,7 +281,7 @@ export async function downloadCandidates(
 }
 
 /** 번호 붙은 모음 이미지. cols 열, 타일은 비율 유지(contain). */
-async function contactSheet(photos: Buffer[], tileW: number, tileH: number, cols: number): Promise<Buffer> {
+export async function contactSheet(photos: Buffer[], tileW: number, tileH: number, cols: number): Promise<Buffer> {
   const rows = Math.ceil(photos.length / cols);
   const gap = 8;
   const W = cols * tileW + (cols + 1) * gap;

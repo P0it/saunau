@@ -58,3 +58,6 @@ supabase/.temp/
 .crawl-photos-dry/
 .crawl-photos.log
 .crawl-photos-stage/
+.crawl-interior-done.txt
+.crawl-interior.log
+.crawl-interior-stage/

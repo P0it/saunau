@@ -13,6 +13,11 @@
  *       (reviewed 없는 계획은 --apply 가 건너뜀)
  *   pnpm crawl:photos -- --apply .crawl-photos-stage                # 거절 안 된 것만 그대로 DB 에(applied 표시)
  *
+ * 탕 안 사진 보강(--interior): 지도에 보이는 곳 중 탕·사우나·찜질 사진이 없는 곳만.
+ *   Claude 판정 없이 후보를 모두 스테이징(번호 붙은 sheet.jpg + final-N.jpg)하고 사람/에이전트가 직접 고른다.
+ *   고르지 않은 사진엔 reject, 고른 사진엔 tag 를 적는다. 반영은 기존 사진을 두고 더하기만 한다(plan.add).
+ *   pnpm crawl:photos -- --interior --stage .crawl-interior-stage --limit 50
+ *
  * 대상: 영업 중 + 대표 사진(thumbnail_url) 없음. 업체 사진이 있는 곳은 건드리지 않는다.
  * 이어하기: 처리한 시설은 .crawl-photos-done.txt 에 남겨 다음 실행에서 건너뛴다(--fresh 로 무시).
  * 안전장치: 차단 연속 3곳이면 중단. 사람이 찍힌 사진은 판정·재확인 두 번 거른다.
@@ -28,6 +33,7 @@ import {
   PHOTO_MODEL,
   USABLE_KINDS,
   collectPhotoCandidates,
+  contactSheet,
   cropForGallery,
   downloadCandidates,
   judgePhotos,
@@ -48,7 +54,8 @@ const flag = (n: string) => process.argv.includes(`--${n}`);
 const dry = flag("dry");
 const STAGE = arg("stage");
 const OUT = arg("out") ?? ".crawl-photos-dry";
-const DONE = ".crawl-photos-done.txt";
+const INTERIOR_MODE = flag("interior");
+const DONE = INTERIOR_MODE ? ".crawl-interior-done.txt" : ".crawl-photos-done.txt";
 /** 크롤로 들어온 사진 — 새 세트로 갈아끼울 대상. 운영자·업주·사용자 사진은 그대로 둔다. */
 const CRAWLED = ["google", "naver_crawl", "naver_blog"];
 /** 이 출처의 대표 사진은 바꾸지 않는다(사람이 고른 것). */
@@ -97,7 +104,7 @@ async function ready(final: DownloadedPhoto[], tags: PhotoTag[]): Promise<ReadyP
 
 const INTERIOR: PhotoTag[] = ["bath", "sauna", "jjimjil"];
 
-async function store(sb: SB, saunaId: string, final: ReadyPhoto[]): Promise<number> {
+async function store(sb: SB, saunaId: string, final: ReadyPhoto[], add = false): Promise<number> {
   if (!final.length) return 0;
   const { data: existing, error } = await sb
     .from("sauna_photos")
@@ -112,7 +119,7 @@ async function store(sb: SB, saunaId: string, final: ReadyPhoto[]): Promise<numb
   // 기존 사진은 그대로 두고 새 사진만 더한다(merge).
   const thin = business > 0 && final.length < Math.min(business, 3);
   if (thin && !final.some((p) => INTERIOR.includes(p.tag))) return 0;
-  const merge = thin;
+  const merge = thin || add;
 
   const rows = [];
   for (const [i, p] of final.entries()) {
@@ -169,6 +176,8 @@ interface Plan {
   /** 검수한 사람/에이전트·날짜. 이게 없으면 --apply 가 반영하지 않는다(안 본 결과가 들어가지 않게). */
   reviewed?: string;
   applied?: string;
+  /** true = 기존 사진은 그대로 두고 새 사진만 더한다(--interior 보강) */
+  add?: boolean;
 }
 
 async function applyStage(sb: SB, dir: string) {
@@ -224,6 +233,7 @@ async function applyStage(sb: SB, dir: string) {
         sb,
         plan.id,
         ok.map((p) => ({ key: p.key, bytes: readFileSync(join(dir, id, p.file)), origin: p.origin, sourceUrl: p.sourceUrl, tag: p.tag })),
+        plan.add,
       );
       st.photos += n;
     }
@@ -243,6 +253,39 @@ interface Row {
   naver_place_id: string | null;
 }
 
+/** 지도에 보이는 곳(영업 중·검토 대기 아님) 중 플레이스가 있고 탕·사우나·찜질 사진이 없는 곳, 찜 많은 순. */
+async function interiorTargets(sb: SB): Promise<(Row & { thumbnail_source: string | null })[]> {
+  const rows: (Row & { thumbnail_source: string | null })[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await sb
+      .from("saunas")
+      .select("id, name, sido, sigungu, naver_place_id, thumbnail_source")
+      .eq("status", "영업/정상")
+      .eq("needs_review", false)
+      .not("naver_place_id", "is", null)
+      .order("favorite_count", { ascending: false, nullsFirst: false })
+      .order("rating_count", { ascending: false, nullsFirst: false })
+      .order("id")
+      .range(from, from + 999);
+    if (error) throw error;
+    rows.push(...(data as typeof rows));
+    if (data.length < 1000) break;
+  }
+  const inside = new Set<string>();
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await sb
+      .from("sauna_photos")
+      .select("sauna_id")
+      .eq("is_active", true)
+      .in("tag", INTERIOR)
+      .range(from, from + 999);
+    if (error) throw error;
+    for (const p of data as { sauna_id: string }[]) inside.add(p.sauna_id);
+    if (data.length < 1000) break;
+  }
+  return rows.filter((r) => !inside.has(r.id));
+}
+
 async function main() {
   const sb = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
     auth: { persistSession: false },
@@ -253,7 +296,9 @@ async function main() {
 
   const limit = flag("all") ? Infinity : Number(arg("limit") ?? 5);
   let rows: (Row & { thumbnail_source: string | null })[] = [];
-  if (arg("ids")) {
+  if (INTERIOR_MODE) {
+    rows = await interiorTargets(sb);
+  } else if (arg("ids")) {
     const { data, error } = await sb.from("saunas").select("id, name, sido, sigungu, naver_place_id, thumbnail_source").in("id", arg("ids")!.split(","));
     if (error) throw error;
     rows = data as typeof rows;
@@ -276,6 +321,7 @@ async function main() {
     rows = rows.map((r, i) => ({ r, i })).sort((a, b) => pri(a.r.thumbnail_source) - pri(b.r.thumbnail_source) || a.i - b.i).map((x) => x.r);
   }
   const targets = (arg("ids") ? rows : rows.filter((r) => !done.has(r.id))).slice(0, limit);
+  if (INTERIOR_MODE && !STAGE) throw new Error("--interior 는 --stage 와 함께 쓴다(직접 고르기)");
   console.log(`대상 ${targets.length}곳 · 모델 ${PHOTO_MODEL}${dry ? " · DRY → " + OUT : ""}${STAGE ? " · STAGE → " + STAGE : ""}`);
   if (dry) mkdirSync(OUT, { recursive: true });
   if (STAGE) mkdirSync(STAGE, { recursive: true });
@@ -287,6 +333,7 @@ async function main() {
   let idx = 0;
 
   async function one(r: Row) {
+    if (INTERIOR_MODE) return oneInterior(r);
     const t0 = Date.now();
     const cands = await collectPhotoCandidates(browser, r, creds);
     // 예전 구글 사진도 같이 심사 — 엉뚱한 사진이 많아 통과한 것만 남긴다
@@ -373,6 +420,46 @@ async function main() {
     if (!dry) appendFileSync(DONE, `${r.id}\n`);
     stats.venues++;
     console.log(`[${++idx}/${targets.length}] ${r.name} · ${line} (${Math.round((Date.now() - t0) / 1000)}s)`);
+  }
+
+  /** 판정 없이 후보 전부를 스테이징 — 탕 안 사진은 사람/에이전트가 sheet.jpg 를 보고 고른다. */
+  async function oneInterior(r: Row) {
+    const t0 = Date.now();
+    const cands = await collectPhotoCandidates(browser, r, creds, { maxPosts: 5, perPost: 10, max: 40 });
+    const photos = await downloadCandidates(browser, cands, 24);
+    stats.candidates += cands.length;
+    stats.downloaded += photos.length;
+    if (photos.length) {
+      const dir = join(STAGE!, r.id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "sheet.jpg"), await contactSheet(photos.map((p) => p.bytes), 320, 240, 4));
+      const rp = await ready(photos, photos.map(() => "bath" as PhotoTag));
+      rp.forEach((p, i) => writeFileSync(join(dir, `final-${i + 1}.jpg`), p.bytes));
+      const plan: Plan = {
+        id: r.id,
+        name: r.name,
+        sido: r.sido,
+        sigungu: r.sigungu,
+        naverPlaceUrl: r.naver_place_id ? `https://m.place.naver.com/place/${r.naver_place_id}/home` : null,
+        action: "store",
+        add: true,
+        photos: rp.map((p, i) => ({
+          file: `final-${i + 1}.jpg`,
+          key: p.key,
+          origin: p.origin,
+          sourceUrl: p.sourceUrl,
+          imageUrl: photos[i].url,
+          tag: p.tag,
+          reject: true, // 기본은 뺌 — 검수자가 고른 사진만 reject 를 지우고 tag 를 적는다
+        })),
+        googleIds: [],
+        googleUrls: [],
+      };
+      writeFileSync(join(dir, "plan.json"), JSON.stringify(plan, null, 2));
+    }
+    appendFileSync(DONE, `${r.id}\n`);
+    stats.venues++;
+    console.log(`[${++idx}/${targets.length}] ${r.name} · 후보 ${cands.length} · 받음 ${photos.length} (${Math.round((Date.now() - t0) / 1000)}s)`);
   }
 
   const queue = [...targets];
