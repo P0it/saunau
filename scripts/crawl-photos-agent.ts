@@ -70,7 +70,8 @@ async function dropGoogle(sb: SB, saunaId: string, ids: string[]) {
 
 /**
  * 고른 사진을 올리고 기존 수집 사진(구글·네이버·블로그)을 새 세트로 교체한다.
- * 기존에 업체 사진(naver_crawl)이 있었는데 새 세트가 그보다 빈약하면(min(기존,3) 미만) 교체하지 않는다.
+ * 기존에 업체 사진(naver_crawl)이 있었는데 새 세트가 그보다 빈약하면(min(기존,3) 미만) 교체하지 않는다 —
+ * 단 새 세트에 탕 안 사진(탕·사우나·찜질)이 있으면 기존 사진을 두고 새 사진만 더한다.
  * 반환: 저장한 장수(0 = 교체 안 함).
  */
 /** 저장할 사진 한 장 — 크롭까지 끝난 바이트. 스테이징 폴더에서 다시 읽어도 같은 모양. */
@@ -94,6 +95,8 @@ async function ready(final: DownloadedPhoto[], tags: PhotoTag[]): Promise<ReadyP
   );
 }
 
+const INTERIOR: PhotoTag[] = ["bath", "sauna", "jjimjil"];
+
 async function store(sb: SB, saunaId: string, final: ReadyPhoto[]): Promise<number> {
   if (!final.length) return 0;
   const { data: existing, error } = await sb
@@ -105,7 +108,11 @@ async function store(sb: SB, saunaId: string, final: ReadyPhoto[]): Promise<numb
   if (error) throw error;
   const old = (existing as { id: string; source: string }[]).filter((e) => CRAWLED.includes(e.source));
   const business = old.filter((e) => e.source === "naver_crawl").length;
-  if (business && final.length < Math.min(business, 3)) return 0;
+  // 새 세트가 업체 사진보다 빈약하면 교체하지 않는다. 다만 탕 안 사진이 있으면 버리기 아까우니
+  // 기존 사진은 그대로 두고 새 사진만 더한다(merge).
+  const thin = business > 0 && final.length < Math.min(business, 3);
+  if (thin && !final.some((p) => INTERIOR.includes(p.tag))) return 0;
+  const merge = thin;
 
   const rows = [];
   for (const [i, p] of final.entries()) {
@@ -129,7 +136,7 @@ async function store(sb: SB, saunaId: string, final: ReadyPhoto[]): Promise<numb
   await sb.from("sauna_photos").delete().eq("sauna_id", saunaId).in("storage_path", rows.map((r) => r.storage_path));
   const { error: e1 } = await sb.from("sauna_photos").insert(rows);
   if (e1) throw e1;
-  const oldIds = old.map((o) => o.id);
+  const oldIds = merge ? [] : old.map((o) => o.id);
   if (oldIds.length) {
     const { error: e2 } = await sb.from("sauna_photos").update({ is_active: false }).in("id", oldIds);
     if (e2) throw e2;
